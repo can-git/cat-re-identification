@@ -18,5 +18,5 @@ Priority order. Owners and targets are initial placeholders until the team assig
 | 8 | Draw tracked cats that have no identity yet. The live window counts them in `visible now` but shows no box. | Can Yılmaz | 2026-12-16 |
 | 9 | Re-check box merging on the live camera after the tile-edge fix in `merge_boxes`. Piles of cats were drawn as one box before it. | Can Yılmaz | 2026-12-16 |
 | 10 | Cut tracklets at face switches in live mode as well. Only video files do it now. See DR-0011. | Can Yılmaz | 2027-01-15 |
-| 11 | Improve people seen from behind. They have no face and cluster poorly on body appearance. Try a person re-id model such as OSNet for the body embedding. | Can Yılmaz | 2027-01-15 |
+| 11 | Improve people seen from behind: 17 of 22 stay uncertain. Try OSNet once it installs on Windows, and seating or shot-reverse-shot reasoning. See DR-0012. | Can Yılmaz | 2027-01-15 |
 | 12 | Make `--truth` able to skip pairs across eras, for clips that mix old and new footage of the same people. | Can Yılmaz | 2027-01-15 |

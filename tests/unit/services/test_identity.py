@@ -193,3 +193,10 @@ def test_shared_frame_still_separates_faces_below_the_override() -> None:
     rule = MergeRule(0.65, 0.4, 0.2, use_faces=True, face_same_above=0.9)
 
     assert cluster_tracklets([first, second], rule) == [0, 1]
+
+
+def test_a_faceless_tracklet_does_not_join_a_face_by_body_alone() -> None:
+    with_face = _person("a", 0, _unit(1, 0), _unit(1, 0))
+    faceless = _person("b", 1, _unit(1, 0.01), None)
+
+    assert cluster_tracklets([with_face, faceless], RULE) == [0, 1]

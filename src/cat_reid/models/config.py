@@ -60,6 +60,12 @@ class PipelineConfig:
     face_match_similarity: float = 0.40
     face_conflict_similarity: float = 0.20
     face_same_person_similarity: float = 0.60
+    # People seen without a face join a face identity by likeness and
+    # elimination. See docs/design-decisions.md, DR-0012.
+    anchor_min_similarity: float = 0.50
+    anchor_min_margin: float = 0.10
+    anchor_window_s: float = 30.0
+    person_mask_weights: str = "yolo11m-seg.pt"
 
     def __post_init__(self) -> None:
         self._validate_detector()
@@ -93,6 +99,11 @@ class PipelineConfig:
             self.face_match_similarity <= self.face_same_person_similarity <= 1.0,
             "face_same_person_similarity must be in [face_match_similarity, 1]",
         )
+        _require(
+            -1.0 <= self.anchor_min_similarity <= 1.0, "anchor_min_similarity must be in [-1, 1]"
+        )
+        _require(self.anchor_min_margin >= 0.0, "anchor_min_margin must not be negative")
+        _require(self.anchor_window_s >= 0.0, "anchor_window_s must not be negative")
 
     def _validate_detector(self) -> None:
         _require(len(self.detected_classes) > 0, "detected_classes must not be empty")

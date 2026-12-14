@@ -31,15 +31,11 @@ from cat_reid.models.types import (
 )
 from cat_reid.repositories.stream_reader import SampledFrameReader
 from cat_reid.repositories.video_io import BackgroundVideoWriter, VideoFileWriter
+from cat_reid.services.anchoring import resolve_identities
 from cat_reid.services.detection import CatDetector, CatTracker
 from cat_reid.services.embedding import CropEmbedder
 from cat_reid.services.faces import FaceRecognizer, FaceSample, consensus_face, keep_face
-from cat_reid.services.identity import (
-    MergeRule,
-    build_identities,
-    cluster_tracklets,
-    stable_relabel,
-)
+from cat_reid.services.identity import build_identities, stable_relabel
 from cat_reid.services.pipeline import RunOutput
 from cat_reid.services.rendering import draw_detections
 from cat_reid.services.tracklets import crop_box, tracklet_key
@@ -123,6 +119,7 @@ class LiveSession:
         self._faces = faces
         self._tracks: dict[str, LiveTrack] = {}
         self._identity_of: dict[str, int] = {}
+        self._uncertain_keys: set[str] = set()
         self._next_identity = 0
         self._frame_index = 0
 
@@ -139,7 +136,9 @@ class LiveSession:
             f"visible now: {len(detections)}   unique {subject.plural} so far: {unique}"
             f"   t={timestamp_s:.0f}s"
         )
-        annotated = draw_detections(frame, detections, self._identity_of, hud, subject.title)
+        annotated = draw_detections(
+            frame, detections, self._identity_of, hud, subject.title, self._uncertain_ids()
+        )
         return LiveFrameResult(frame_number, annotated, len(detections), unique)
 
     def _record(
@@ -194,28 +193,44 @@ class LiveSession:
         tracklets = self.eligible_tracklets()
         if not tracklets:
             return
-        labels = cluster_tracklets(tracklets, MergeRule.from_config(self._config))
+        resolution = resolve_identities(tracklets, self._config)
         clusters: dict[int, list[str]] = {}
-        for tracklet, label in zip(tracklets, labels, strict=True):
+        for tracklet, label in zip(tracklets, resolution.labels, strict=True):
             clusters.setdefault(label, []).append(tracklet.key)
         self._identity_of, self._next_identity = stable_relabel(
             self._identity_of, list(clusters.values()), self._next_identity
         )
+        self._uncertain_keys = {tracklets[i].key for i in resolution.uncertain}
 
-    def confirmed_identities(self) -> tuple[Identity, ...]:
-        """Identities seen for at least ``min_identity_seconds``.
+    def _uncertain_ids(self) -> frozenset[int]:
+        return frozenset(
+            self._identity_of[key] for key in self._uncertain_keys if key in self._identity_of
+        )
 
-        Short-lived identities are usually a false detection or a split that
-        the next re-clustering will merge, so they are not counted.
-        """
+    def _identities(self) -> tuple[tuple[Identity, ...], tuple[Identity, ...]]:
+        """Identities seen long enough, split into confirmed and uncertain ones."""
         tracklets = [t for t in self.eligible_tracklets() if t.key in self._identity_of]
         identities = build_identities(tracklets, [self._identity_of[t.key] for t in tracklets])
         by_key = {t.key: t for t in tracklets}
-        return tuple(
+        lasting = [
             identity
             for identity in identities
             if _span_seconds(identity, by_key) >= self._config.min_identity_seconds
+        ]
+        uncertain = self._uncertain_ids()
+        return (
+            tuple(i for i in lasting if i.identity_id not in uncertain),
+            tuple(i for i in lasting if i.identity_id in uncertain),
         )
+
+    def confirmed_identities(self) -> tuple[Identity, ...]:
+        """Identities seen for at least ``min_identity_seconds`` that are not uncertain.
+
+        Short-lived identities are usually a false detection or a split that
+        the next re-clustering will merge, so they are not counted. For
+        people, groups no face vouches for are not counted either.
+        """
+        return self._identities()[0]
 
     def summary(self, video: VideoInfo) -> tuple[PipelineResult, dict[str, ImageArray]]:
         """Final re-clustering and a result in the same shape as an offline run."""
@@ -231,6 +246,7 @@ class LiveSession:
             assignments={t.key: self._identity_of[t.key] for t in tracklets},
             evaluation=None,
             is_synthetic_input=False,
+            uncertain_identities=self._identities()[1],
         )
         thumbnails = {
             t.key: crop for t in tracklets if (crop := self._tracks[t.key].best_crop) is not None
@@ -255,9 +271,7 @@ def _log_sampling(sampled: int, dropped: int, target_fps: float) -> None:
     )
 
 
-def _warm_up(
-    detector: CatDetector, embedder: CropEmbedder, faces: FaceRecognizer | None
-) -> None:
+def _warm_up(detector: CatDetector, embedder: CropEmbedder, faces: FaceRecognizer | None) -> None:
     """Run both models once before the stream opens.
 
     The first CUDA call takes over a second. Spent inside the loop, it would

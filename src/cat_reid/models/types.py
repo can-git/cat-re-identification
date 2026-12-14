@@ -67,6 +67,8 @@ class Tracklet:
     # Mean L2-normalised face embedding, or None when no usable face was seen.
     face_embedding: FloatArray | None = field(default=None, repr=False, compare=False)
     face_count: int = 0
+    # Background-free appearance for people seen from behind. See DR-0012.
+    appearance: FloatArray | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -141,3 +143,6 @@ class PipelineResult:
     assignments: dict[str, int]
     evaluation: EvaluationResult | None
     is_synthetic_input: bool
+    # Groups that no face vouches for: people seen only from behind, or
+    # false detections. They are not counted. See DR-0012.
+    uncertain_identities: tuple[Identity, ...] = ()

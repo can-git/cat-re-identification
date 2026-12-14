@@ -23,7 +23,7 @@ Read this before trusting any number from the demo.
 | Re-identification accuracy | Measured only on a synthetic video of four clearly different cats. Pairwise F1 was 1.000 there. Not measured on the shelter camera. |
 | Merge threshold | `min_merge_similarity = 0.65`, tuned on that synthetic video only. See DR-0003. |
 | Embedding model | DINOv2 ViT-S/14 used as is, without training on cats. See DR-0001. |
-| People | Faces by InsightFace ArcFace. On a 2-minute TV clip with hand labels, pairwise precision 0.97 and recall 0.75, against 0.60 and 0.29 with body appearance only. Back-of-head shots still rely on body appearance and cluster poorly. See DR-0011. |
+| People | Faces by InsightFace ArcFace. On a 2-minute TV clip with hand labels, faced tracklets reached pairwise precision 0.97 and recall 0.75, against 0.60 and 0.29 with body appearance only. Of 22 tracklets seen only from behind, 4 join the right person, 1 a wrong one, and 17 stay uncertain and uncounted. See DR-0011 and DR-0012. |
 | GPU | Tested on Windows 11 with an RTX 4060 Laptop GPU, PyTorch 2.11 and CUDA 12.8 wheels. |
 
 Similar-looking cats in the same room are the hard case. The shelter has several black cats and several tabbies. Expect the unique-cat count to be too high when one cat is split into two identities, and too low when two lookalikes merge.
@@ -107,13 +107,15 @@ Open `out/shelter/report.html` in a browser.
 
 With `person` among `--classes`, each tracklet also collects ArcFace face embeddings. A face does not change with shot size or background, so it ties a close-up and a medium shot of one person together. Where a tracklet's faces switch from one person to another, the tracker swapped people, and the tracklet is cut there. `--no-faces` turns all of this off.
 
+People seen only from behind have no face. They join a person whose face was seen within 30 s when two things agree: nobody else could be them, because the others are visible in the same frame, and their hair, clothes and background-free look match that person clearly better than anyone else. Otherwise they are listed as uncertain at the bottom of the report, drawn as a thin grey box and not counted. See DR-0012.
+
 For a TV episode or film, cuts are frequent and people overlap. A full-frame pass and a higher sampling rate work best:
 
 ```powershell
 cat-reid run --video data/episode.mp4 --classes person --tiles 1x1 --target-fps 12
 ```
 
-The report shows how many appearances of each identity had a face. Identities without faces are matched on body appearance only and are the uncertain ones.
+The report counts only people that a face vouches for, numbered in order of first appearance. It shows how many appearances of each person had a face.
 
 ## Synthetic test video
 
@@ -170,6 +172,10 @@ Every key lives in `src/cat_reid/models/config.py`. An invalid value raises `Con
 | `face_match_similarity` | none | 0.40 | Above `face_conflict_similarity` |
 | `face_conflict_similarity` | none | 0.20 | From -1, below `face_match_similarity`. Faces less alike never merge. |
 | `face_same_person_similarity` | none | 0.60 | From `face_match_similarity` to 1. Faces this alike merge even when the tracklets share a frame. |
+| `anchor_min_similarity` | none | 0.50 | From -1 to 1. Least likeness for a person seen without a face to join a face identity. |
+| `anchor_min_margin` | none | 0.10 | 0 or more. Lead the best candidate needs over the second. |
+| `anchor_window_s` | none | 30.0 | 0 or more. Candidates must be seen this close in time. |
+| `person_mask_weights` | none | `yolo11m-seg.pt` | Ultralytics segmentation weights, used to remove the background |
 
 `target_fps` sets the sampling rate for video files and for the live stream, in stream time. The annotated live video plays at that rate and is capped at 720p. When processing is slower than `target_fps`, live mode drops the oldest samples and logs how many at the end. Lower `--target-fps` if that warning appears.
 

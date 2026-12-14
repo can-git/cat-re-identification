@@ -6,6 +6,41 @@
 
 Newest first. Numbers are never reused.
 
+## DR-0012: People seen without a face join a face identity by elimination and likeness
+
+**Date:** 2026-12-14
+**Status:** Accepted
+**Related code:** `services/anchoring.py`, `services/appearance.py`, `cluster_tracklets`, `PipelineResult.uncertain_identities`
+
+### Context
+After DR-0011 the TV clip report showed 29 identities for about 11 people. Most extra ones were people seen only from behind, plus logos and hands. The owner pointed out how a viewer handles this: having seen a face, they know that person from behind too, from who else is around and from hair and clothes.
+
+The clip was labelled again, now including 22 tracklets without a face. Backs were labelled from hair and clothes, and false detections each got a label of their own, so that joining one to a person counts as an error.
+
+### Decision
+1. With faces in use, clustering never joins a tracklet without a face to one with a face. Body likeness had done that for 9 of the 22 faceless tracklets, all wrongly, because the whole-crop DINOv2 embedding matched the shared background and the shot framing.
+2. Afterwards each faceless tracklet may join a face identity. The candidates are the face identities seen within 30 s. Any identity visible in the same frame is ruled out. The best candidate must reach a similarity of 0.50 and lead the second by 0.10. The clearest case goes first and then counts as a member, so two backs in one frame never join the same person.
+3. Likeness here uses a separate appearance vector: DINOv2 on the crop with the background painted out by `yolo11m-seg`, joined with HSV histograms of the hair band and the torso band.
+4. What stays unassigned is uncertain. It is listed collapsed at the bottom of the report, drawn as a thin grey box without a label, and not counted. People are numbered in order of first appearance.
+
+Faceless tracklets on the labelled clip, best rule found for each appearance feature:
+
+| Feature for likeness | Right | Wrong | Left uncertain |
+|---|---|---|---|
+| Body likeness during clustering, before this decision | 2 | 9 | 11 |
+| Kept apart, whole-crop DINOv2 | 2 | 0 | 20 |
+| Kept apart, hair and torso colours | 3 | 1 | 18 |
+| Kept apart, background-free DINOv2 | 2 | 0 | 20 |
+| Kept apart, background-free DINOv2 and colours | 4 | 0 | 18 |
+
+The full pipeline with this decision scored pairwise precision 0.95, recall 0.60, F1 0.74 on the 80 labelled tracklets, against 0.92, 0.57 and 0.70 before. Faceless tracklets came out 4 right, 1 wrong, 17 uncertain. The report showed 14 people instead of 29.
+
+### Alternatives
+A person re-id model such as OSNet, trained to match people from behind by clothes. `torchreid` has no Windows wheel, and `boxmot` needed many more packages, so it was not tried. Reasoning about seating and shot-reverse-shot, which a viewer also uses, is not implemented.
+
+### Consequences
+Most people seen only from behind stay uncertain rather than wrong. Accuracy is chosen over coverage. A person mask pass runs on every crop of a person run, which adds a few seconds per minute of video. Live mode has no crops to build the appearance vector from, so it anchors on the whole-crop embedding.
+
 ## DR-0011: Faces identify people, and cut tracklets where the tracker swaps people
 
 **Date:** 2026-12-14

@@ -17,11 +17,13 @@ from cat_reid.models.types import (
     VideoInfo,
 )
 from cat_reid.repositories.video_io import VideoFileWriter, iter_frames, probe_video
+from cat_reid.services.anchoring import order_by_first_seen, resolve_identities
+from cat_reid.services.appearance import AppearanceEncoder
 from cat_reid.services.detection import CatDetector, CatTracker
 from cat_reid.services.embedding import CropEmbedder, mean_embedding
 from cat_reid.services.evaluation import evaluate
 from cat_reid.services.faces import FaceRecognizer, consensus_face
-from cat_reid.services.identity import MergeRule, build_identities, cluster_tracklets
+from cat_reid.services.identity import build_identities
 from cat_reid.services.rendering import draw_detections
 from cat_reid.services.shot_detection import ShotBoundaryDetector
 from cat_reid.services.tracklets import (
@@ -111,9 +113,15 @@ def _split_by_faces(
 
 
 def build_tracklets(
-    accumulators: list[TrackletAccumulator], embedder: CropEmbedder
+    accumulators: list[TrackletAccumulator],
+    embedder: CropEmbedder,
+    appearance: AppearanceEncoder | None = None,
 ) -> list[Tracklet]:
-    """Embed every kept crop in one pass and average them per tracklet."""
+    """Embed every kept crop in one pass and average them per tracklet.
+
+    With ``appearance``, each tracklet also gets its background-free
+    appearance vector, used to recognise people seen from behind.
+    """
     all_crops = [crop for acc in accumulators for crop in acc.crops]
     embeddings = embedder.embed(all_crops)
     tracklets: list[Tracklet] = []
@@ -135,6 +143,7 @@ def build_tracklets(
                 embedding=mean_embedding(rows),
                 face_embedding=consensus_face(acc.faces),
                 face_count=acc.face_count,
+                appearance=appearance.encode(acc.crops) if appearance is not None else None,
             )
         )
     return tracklets
@@ -148,6 +157,7 @@ def render_video(
     output_stem: Path,
     max_seconds: float | None,
     subject: Subject,
+    uncertain_ids: frozenset[int],
 ) -> Path:
     output_fps = video.fps / collected.stride
     with VideoFileWriter(output_stem, output_fps, video.width, video.height) as writer:
@@ -156,10 +166,15 @@ def render_video(
         ):
             detections = collected.detections_by_frame.get(frame_index, [])
             visible = {
-                assignments[d.tracklet_key] for d in detections if d.tracklet_key in assignments
+                identity
+                for d in detections
+                if (identity := assignments.get(d.tracklet_key)) is not None
+                and identity not in uncertain_ids
             }
             hud = f"t={timestamp_s:6.1f}s  {subject.plural} in frame: {len(visible)}"
-            writer.write(draw_detections(frame, detections, assignments, hud, subject.title))
+            writer.write(
+                draw_detections(frame, detections, assignments, hud, subject.title, uncertain_ids)
+            )
         return writer.path
 
 
@@ -184,8 +199,9 @@ def run_pipeline(
     embedder = CropEmbedder(
         config.embedding_model, config.embedding_image_size, config.torch_device
     )
-    tracklets = build_tracklets(kept, embedder)
-    labels = cluster_tracklets(tracklets, MergeRule.from_config(config))
+    appearance = AppearanceEncoder(config, embedder) if config.faces_enabled else None
+    tracklets = build_tracklets(kept, embedder, appearance)
+    labels, confirmed_count = order_by_first_seen(tracklets, resolve_identities(tracklets, config))
     assignments = {t.key: label for t, label in zip(tracklets, labels, strict=True)}
     annotated = render_video(
         video_path,
@@ -195,17 +211,20 @@ def run_pipeline(
         output_dir / "annotated",
         config.max_seconds,
         config.subject,
+        frozenset(label for label in labels if label >= confirmed_count),
     )
+    identities = build_identities(tracklets, labels)
     result = PipelineResult(
         video=video,
         processed_frames=collected.processed_frames,
         shot_count=collected.shot_count,
         tracklets=tuple(tracklets),
         discarded_tracklets=len(collected.accumulators) - len(kept),
-        identities=build_identities(tracklets, labels),
+        identities=tuple(i for i in identities if i.identity_id < confirmed_count),
         assignments=assignments,
         evaluation=evaluate(tracklets, assignments, ground_truth) if ground_truth else None,
         is_synthetic_input=ground_truth is not None and ground_truth.is_synthetic,
+        uncertain_identities=tuple(i for i in identities if i.identity_id >= confirmed_count),
     )
     thumbnails = {acc.key: crop for acc in kept if (crop := acc.best_crop()) is not None}
     return RunOutput(result=result, thumbnails=thumbnails, annotated_video=annotated)

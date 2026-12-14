@@ -112,13 +112,21 @@ def cluster_tracklets(tracklets: Sequence[Tracklet], rule: MergeRule) -> list[in
     """Cluster labels for ``tracklets`` under the body, face and co-occurrence rules.
 
     Sharing a frame forbids a merge unless the faces clearly match. Clearly
-    different faces forbid it too.
+    different faces forbid it too. With faces in use, a tracklet without a
+    face never joins one with a face here: body likeness alone matched shot
+    framing more than people, so ``services.anchoring`` decides those links
+    by elimination instead. See DR-0012.
     """
     if not tracklets:
         return []
     evidence = pair_scores(tracklets, rule)
     shared_frame = co_occurrence_matrix(tracklets) & ~evidence.face_same
-    return cluster_scores(evidence.scores, shared_frame | evidence.face_differs)
+    forbidden = shared_frame | evidence.face_differs
+    if rule.use_faces:
+        has_face = np.array([t.face_embedding is not None for t in tracklets])
+        if has_face.any():
+            forbidden |= np.outer(has_face, ~has_face) | np.outer(~has_face, has_face)
+    return cluster_scores(evidence.scores, forbidden)
 
 
 def cluster_scores(scores: ScoreMatrix, conflicts: BoolMatrix) -> list[int]:

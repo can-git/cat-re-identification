@@ -111,12 +111,53 @@ def _identity_block(
     )
 
 
+UNCERTAIN_LABEL = "Uncertain"
+
+
+def _uncertain_ids(result: PipelineResult) -> set[int]:
+    return {identity.identity_id for identity in result.uncertain_identities}
+
+
+def _uncertain_block(
+    result: PipelineResult, by_key: Mapping[str, Tracklet], crop_paths: Mapping[str, str]
+) -> str:
+    """Collapsed list of the groups that no face vouches for."""
+    if not result.uncertain_identities:
+        return ""
+    figures = "".join(
+        f'<figure><img src="{escape(crop_paths[key])}" alt="{escape(key)}" loading="lazy">'
+        f"<figcaption>{by_key[key].start_s:.1f}s</figcaption></figure>"
+        for identity in result.uncertain_identities
+        for key in identity.tracklet_keys
+        if key in crop_paths
+    )
+    count = sum(len(i.tracklet_keys) for i in result.uncertain_identities)
+    return (
+        '<details class="uncertain"><summary>'
+        f"{count} uncertain appearance{'s' if count != 1 else ''}, not counted</summary>"
+        '<p class="note">No face was seen in these, and none of the people above was a clear '
+        "match by appearance and by who else was in the frame. They are people seen only "
+        "from behind, or false detections.</p>"
+        f'<div class="thumbs">{figures}</div></details>'
+    )
+
+
 def _tracklet_table(result: PipelineResult, subject: Subject) -> str:
     if not result.tracklets:
         return '<p class="empty">No tracklets were kept.</p>'
     nearest = nearest_other_similarity(result.tracklets, result.assignments)
+    uncertain = _uncertain_ids(result)
+
+    def label(key: str) -> str:
+        identity_id = result.assignments[key]
+        return (
+            UNCERTAIN_LABEL
+            if identity_id in uncertain
+            else identity_label(identity_id, subject.title)
+        )
+
     rows = "".join(
-        f"<tr><td>{escape(t.key)}</td><td>{identity_label(result.assignments[t.key], subject.title)}</td>"
+        f"<tr><td>{escape(t.key)}</td><td>{label(t.key)}</td>"
         f'<td class="num">{t.shot_index + 1}</td><td class="num">{t.start_s:.1f}</td>'
         f'<td class="num">{t.end_s:.1f}</td><td class="num">{t.detection_count}</td>'
         f'<td class="num">{t.face_count}</td>'
@@ -146,9 +187,11 @@ def _headline(result: PipelineResult, subject: Subject) -> tuple[str, str, str]:
             "Lower the detection confidence or check the input video.",
             "Review video",
         )
+    uncertain = sum(len(i.tracklet_keys) for i in result.uncertain_identities)
+    uncertain_note = f", {uncertain} uncertain and not counted" if uncertain else ""
     sub = (
-        f"{len(result.tracklets)} appearances across {result.shot_count} shots, "
-        f"{result.processed_frames} frames analysed"
+        f"{len(result.tracklets)} appearances{uncertain_note}, across {result.shot_count} "
+        f"shots, {result.processed_frames} frames analysed"
     )
     return f"{subject.count(count)} identified", sub, "Play annotated video"
 
@@ -164,12 +207,8 @@ def build_report_html(
     by_key = {t.key: t for t in result.tracklets}
     subject = config.subject
     headline, subline, action = _headline(result, subject)
-    identities = "".join(
-        _identity_block(i, by_key, crop_paths, subject) for i in result.identities
-    )
-    empty_gallery = (
-        f'<p class="empty">No {escape(subject.plural)} were detected in this video.</p>'
-    )
+    identities = "".join(_identity_block(i, by_key, crop_paths, subject) for i in result.identities)
+    empty_gallery = f'<p class="empty">No {escape(subject.plural)} were detected in this video.</p>'
     video = result.video
     return Template(template).substitute(
         tokens=tokens,
@@ -191,7 +230,8 @@ def build_report_html(
         config_rows=_kv_rows([(k, str(v)) for k, v in asdict(config).items()]),
         evaluation_card=_evaluation_card(result.evaluation, subject),
         video_block=_video_block(video_name),
-        identity_blocks=identities or empty_gallery,
+        identity_blocks=(identities or empty_gallery)
+        + _uncertain_block(result, by_key, crop_paths),
         tracklet_table=_tracklet_table(result, subject),
     )
 
@@ -206,6 +246,7 @@ def build_report_json(
         "processed_frames": result.processed_frames,
         "shot_count": result.shot_count,
         "identities": [asdict(i) for i in result.identities],
+        "uncertain_identities": [asdict(i) for i in result.uncertain_identities],
         "tracklets": [
             {
                 "key": t.key,

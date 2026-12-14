@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 
 import cv2
 
@@ -17,6 +18,8 @@ LABEL_PADDING = 6
 HUD_MARGIN = 12
 HUD_SHADOW_OFFSET = 2
 HUD_SHADOW_BGR = (0, 0, 0)
+UNCERTAIN_BGR = (160, 160, 160)
+UNCERTAIN_THICKNESS = 1
 
 
 def _draw_label(frame: ImageArray, text: str, x: int, y: int, bgr: tuple[int, int, int]) -> None:
@@ -38,18 +41,29 @@ def draw_detections(
     assignments: Mapping[str, int],
     hud_text: str,
     subject_title: str,
+    uncertain_ids: AbstractSet[int] = frozenset(),
 ) -> ImageArray:
-    """Return a copy of ``frame`` with one labelled box per assigned detection."""
+    """Return a copy of ``frame`` with one labelled box per assigned detection.
+
+    Uncertain identities get a thin grey box and no label, so the eye goes to
+    the ones that are known.
+    """
     canvas = frame.copy()
     for detection in detections:
         identity_id = assignments.get(detection.tracklet_key)
         if identity_id is None:
             continue
-        bgr = identity_bgr(identity_id)
         box = detection.box
         top_left = (int(box.x1), int(box.y1))
+        if identity_id in uncertain_ids:
+            bottom_right = (int(box.x2), int(box.y2))
+            cv2.rectangle(canvas, top_left, bottom_right, UNCERTAIN_BGR, UNCERTAIN_THICKNESS)
+            continue
+        bgr = identity_bgr(identity_id)
         cv2.rectangle(canvas, top_left, (int(box.x2), int(box.y2)), bgr, BOX_THICKNESS)
-        _draw_label(canvas, identity_label(identity_id, subject_title), int(box.x1), int(box.y1), bgr)
+        _draw_label(
+            canvas, identity_label(identity_id, subject_title), int(box.x1), int(box.y1), bgr
+        )
     hud_origin = (HUD_MARGIN, canvas.shape[0] - HUD_MARGIN)
     shadow = (hud_origin[0] + HUD_SHADOW_OFFSET, hud_origin[1] + HUD_SHADOW_OFFSET)
     cv2.putText(canvas, hud_text, shadow, FONT, FONT_SCALE, HUD_SHADOW_BGR, FONT_THICKNESS)
