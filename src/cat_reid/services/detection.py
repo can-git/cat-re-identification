@@ -113,6 +113,13 @@ def merge_boxes(
     return kept
 
 
+def _boxes_and_scores(result: Results) -> tuple[FloatMatrix, FloatMatrix]:
+    if result.boxes is None or len(result.boxes) == 0:
+        return np.zeros((0, 4), np.float32), np.zeros(0, np.float32)
+    boxes = result.boxes.cpu().numpy()  # type: ignore[no-untyped-call]
+    return boxes.xyxy.astype(np.float32), boxes.conf.astype(np.float32)
+
+
 class CatDetector:
     """Runs YOLO on every tile plus one optional full-frame pass for large cats."""
 
@@ -126,10 +133,17 @@ class CatDetector:
         self._config = config
         self._grid = TileGrid(config.tile_columns, config.tile_rows, config.tile_overlap)
 
-    def _predict(self, image: ImageArray, image_size: int) -> tuple[FloatMatrix, FloatMatrix]:
+    def _predict(
+        self, images: list[ImageArray], image_size: int
+    ) -> list[tuple[FloatMatrix, FloatMatrix]]:
+        """Detect on all ``images`` in one batch. Returns ``(boxes_xyxy, scores)`` per image.
+
+        All tiles of a frame have the same size, so one call runs them as a
+        single batch. On a GPU this is much faster than one call per tile.
+        """
         results = list(
             self._model.predict(
-                image,
+                images,
                 imgsz=image_size,
                 conf=self._config.detection_confidence,
                 classes=DETECTED_CLASS_IDS,
@@ -137,11 +151,7 @@ class CatDetector:
                 verbose=False,
             )
         )
-        result = cast(Results, results[0])
-        if result.boxes is None or len(result.boxes) == 0:
-            return np.zeros((0, 4), np.float32), np.zeros(0, np.float32)
-        boxes = result.boxes.cpu().numpy()  # type: ignore[no-untyped-call]
-        return boxes.xyxy.astype(np.float32), boxes.conf.astype(np.float32)
+        return [_boxes_and_scores(cast(Results, result)) for result in results]
 
     def detect(self, frame: ImageArray) -> tuple[FloatMatrix, FloatMatrix]:
         """Return merged ``(boxes_xyxy, scores)`` in frame coordinates."""
@@ -149,16 +159,16 @@ class CatDetector:
         all_boxes: list[FloatMatrix] = []
         all_scores: list[FloatMatrix] = []
         all_truncated: list[NDArray[np.bool_]] = []
-        for tile in tile_windows(width, height, self._grid):
-            x, y, tile_w, tile_h = tile
-            boxes, scores = self._predict(
-                frame[y : y + tile_h, x : x + tile_w], self._config.detector_image_size
-            )
+        tiles = tile_windows(width, height, self._grid)
+        crops = [frame[y : y + tile_h, x : x + tile_w] for x, y, tile_w, tile_h in tiles]
+        predictions = self._predict(crops, self._config.detector_image_size)
+        for tile, (boxes, scores) in zip(tiles, predictions, strict=True):
+            x, y = tile[0], tile[1]
             all_truncated.append(truncated_at_tile_edge(boxes, tile, (width, height)))
             all_boxes.append(boxes + np.array([x, y, x, y], np.float32))
             all_scores.append(scores)
         if self._config.full_frame_pass:
-            boxes, scores = self._predict(frame, FULL_FRAME_IMAGE_SIZE)
+            [(boxes, scores)] = self._predict([frame], FULL_FRAME_IMAGE_SIZE)
             all_truncated.append(np.zeros(len(boxes), dtype=bool))
             all_boxes.append(boxes)
             all_scores.append(scores)

@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from cat_reid.models.config import PipelineConfig
+from cat_reid.models.errors import StreamError
 from cat_reid.models.types import (
     Detection,
     FloatArray,
@@ -223,18 +224,35 @@ def _span_seconds(identity: Identity, by_key: dict[str, Tracklet]) -> float:
 
 FrameSource = Callable[[], tuple[float, ImageArray]]
 FrameSink = Callable[[LiveFrameResult], bool]
+FrameProcessor = Callable[[ImageArray, float], LiveFrameResult]
 
 
 def run_live_loop(
-    session: LiveSession, read_frame: FrameSource, on_frame: FrameSink, max_seconds: float | None
-) -> None:
-    """Process the newest frame until ``on_frame`` returns False or time runs out."""
+    process: FrameProcessor, read_frame: FrameSource, on_frame: FrameSink, max_seconds: float | None
+) -> int:
+    """Process the newest frame until ``on_frame`` returns False, time runs out or the stream ends.
+
+    A stream that drops after at least one processed frame ends the loop
+    normally, so the caller still writes the summary. Stream URLs expire
+    after a few hours, so long sessions usually end this way. A stream that
+    fails before the first frame raises ``StreamError``. Returns the number
+    of processed frames.
+    """
+    processed = 0
     while True:
-        timestamp_s, frame = read_frame()
+        try:
+            timestamp_s, frame = read_frame()
+        except StreamError as error:
+            if processed == 0:
+                raise
+            LOGGER.warning("%s. Writing the summary of %d frames", error, processed)
+            return processed
         if max_seconds is not None and timestamp_s > max_seconds:
-            return
-        if not on_frame(session.process(frame, timestamp_s)):
-            return
+            return processed
+        result = process(frame, timestamp_s)
+        processed += 1
+        if not on_frame(result):
+            return processed
 
 
 def run_live_session(
@@ -243,9 +261,10 @@ def run_live_session(
     output_dir: Path,
     show: FrameSink | None,
 ) -> RunOutput:
-    """Process a live stream until ``show`` returns False, time runs out or Ctrl+C.
+    """Process a live stream until ``show`` returns False, time runs out, Ctrl+C or the stream drops.
 
-    The annotated video and the final summary are written in every case.
+    The annotated video and the final summary are written in each of these
+    cases. Only a stream that fails before the first frame raises.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     session = LiveSession(
@@ -269,7 +288,7 @@ def run_live_session(
 
             try:
                 run_live_loop(
-                    session,
+                    session.process,
                     lambda: reader.read_latest(FRAME_TIMEOUT_S),
                     on_frame,
                     config.max_seconds,
