@@ -6,10 +6,46 @@
 
 Newest first. Numbers are never reused.
 
-## DR-0008: Live mode processes the newest frame and re-clusters periodically
+## DR-0009: Live mode samples at target_fps into a bounded queue
 
 **Date:** 2026-12-14
 **Status:** Accepted
+**Related code:** `repositories/stream_reader.py`, `FrameSampler`, `repositories/video_io.py`, `BackgroundVideoWriter`, `services/live.py`
+
+### Context
+The first GPU run, on an RTX 4060 Laptop GPU with the 1080p stream, processed about one frame per second. Profiling showed two causes.
+
+YouTube delivers the HLS stream in segments of about 2 s that arrive in bursts. Taking only the newest frame skipped most of each burst, and the GPU then waited about 1.5 s for the next segment.
+
+VP8 encoding of the 1080p annotated frame took about 0.45 s on the CPU. That was twice the detection time and ran in the same loop.
+
+### Decision
+A background thread decodes every frame and queues every `stream_fps / target_fps`-th one. Timestamps come from the frame count, so samples are evenly spaced in stream time. The queue holds about 4 s of samples. When it is full the oldest sample is dropped and counted.
+
+The annotated video is scaled to at most 720p and encoded on its own thread, which blocks the loop only when its queue of 8 frames is full. Both models run once on a blank frame before the stream opens, so the first CUDA call does not drop samples.
+
+Measured on the shelter stream at 1080p:
+
+| Setup | Processed frames per second | Samples dropped |
+|---|---|---|
+| Newest frame, 1080p video in the loop | about 1.0 | not counted |
+| Sampled queue, 1080p video in the loop, `--target-fps 2` | about 1.5 | 60 of 247 |
+| Sampled queue, 720p video on a thread, `--target-fps 2` | 2.0 | 0 of 243 |
+| Same, `--target-fps 3` | 3.0 | 0 of 185 |
+| Same, `--target-fps 4` | about 3.9 | 7 of 231 |
+
+Tiles are also sent to YOLO as one batch. That cut tile detection from 330 ms to 130 ms per frame.
+
+### Alternatives
+Keep taking the newest frame but wait for a fresh segment. The GPU would still idle between bursts. Re-encode with an external ffmpeg binary, which is faster but adds a system dependency, see DR-0004.
+
+### Consequences
+When processing is slower than `target_fps`, the overlay lags the broadcast by up to about 4 s instead of staying on the newest frame. The annotated video is 720p even for a 1080p stream. The preview window stays at full size.
+
+## DR-0008: Live mode processes the newest frame and re-clusters periodically
+
+**Date:** 2026-12-14
+**Status:** Superseded in part by DR-0009. Frame selection changed. Re-clustering is unchanged.
 **Related code:** `repositories/stream_reader.py`, `services/live.py`, `stable_relabel`
 
 ### Context

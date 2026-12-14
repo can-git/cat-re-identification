@@ -12,7 +12,9 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import cast
 
+import cv2
 import numpy as np
 
 from cat_reid.models.config import PipelineConfig
@@ -27,8 +29,8 @@ from cat_reid.models.types import (
     Tracklet,
     VideoInfo,
 )
-from cat_reid.repositories.stream_reader import LatestFrameReader
-from cat_reid.repositories.video_io import VideoFileWriter
+from cat_reid.repositories.stream_reader import SampledFrameReader
+from cat_reid.repositories.video_io import BackgroundVideoWriter, VideoFileWriter
 from cat_reid.services.detection import CatDetector, CatTracker
 from cat_reid.services.embedding import CropEmbedder
 from cat_reid.services.identity import (
@@ -49,6 +51,11 @@ LIVE_VIDEO_LABEL = "live stream"
 LOG_EVERY_FRAMES = 10
 # HLS delivers segments of a few seconds. A longer gap means the stream died.
 FRAME_TIMEOUT_S = 30.0
+# VP8 encoding cost grows with pixel count and runs on the CPU. 720p keeps
+# it below the GPU detection time. The preview window stays at full size.
+# See docs/design-decisions.md, DR-0009.
+ANNOTATED_VIDEO_MAX_HEIGHT = 720
+WARM_UP_FRAME_SIDE = 640
 LOGGER = logging.getLogger(__name__)
 
 
@@ -222,6 +229,38 @@ def _span_seconds(identity: Identity, by_key: dict[str, Tracklet]) -> float:
     return max(t.end_s for t in members) - min(t.start_s for t in members)
 
 
+def _log_sampling(sampled: int, dropped: int, target_fps: float) -> None:
+    if dropped == 0:
+        LOGGER.info("processed every one of %d samples at %.1f fps", sampled, target_fps)
+        return
+    LOGGER.warning(
+        "dropped %d of %d samples: processing is slower than %.1f fps. Lower --target-fps",
+        dropped,
+        sampled,
+        target_fps,
+    )
+
+
+def _warm_up(detector: CatDetector, embedder: CropEmbedder) -> None:
+    """Run both models once before the stream opens.
+
+    The first CUDA call takes over a second. Spent inside the loop, it would
+    drop the first samples and trigger a misleading too-slow warning.
+    """
+    blank = np.zeros((WARM_UP_FRAME_SIDE, WARM_UP_FRAME_SIDE, 3), dtype=np.uint8)
+    detector.detect(blank)
+    embedder.embed([blank])
+
+
+def annotated_video_size(width: int, height: int) -> tuple[int, int]:
+    """Scale ``(width, height)`` down to at most ``ANNOTATED_VIDEO_MAX_HEIGHT``."""
+    if height <= ANNOTATED_VIDEO_MAX_HEIGHT:
+        return width, height
+    scale = ANNOTATED_VIDEO_MAX_HEIGHT / height
+    # Even sizes keep every encoder happy.
+    return round(width * scale / 2) * 2, ANNOTATED_VIDEO_MAX_HEIGHT
+
+
 FrameSource = Callable[[], tuple[float, ImageArray]]
 FrameSink = Callable[[LiveFrameResult], bool]
 FrameProcessor = Callable[[ImageArray, float], LiveFrameResult]
@@ -230,7 +269,7 @@ FrameProcessor = Callable[[ImageArray, float], LiveFrameResult]
 def run_live_loop(
     process: FrameProcessor, read_frame: FrameSource, on_frame: FrameSink, max_seconds: float | None
 ) -> int:
-    """Process the newest frame until ``on_frame`` returns False, time runs out or the stream ends.
+    """Process queued frames until ``on_frame`` returns False, time runs out or the stream ends.
 
     A stream that drops after at least one processed frame ends the loop
     normally, so the caller still writes the summary. Stream URLs expire
@@ -261,25 +300,35 @@ def run_live_session(
     output_dir: Path,
     show: FrameSink | None,
 ) -> RunOutput:
-    """Process a live stream until ``show`` returns False, time runs out, Ctrl+C or the stream drops.
+    """Process a live stream until ``show`` returns False, time runs out or Ctrl+C.
 
-    The annotated video and the final summary are written in each of these
-    cases. Only a stream that fails before the first frame raises.
+    A stream that drops mid-session also ends it normally. The annotated
+    video and the final summary are written in each of these cases. Only a
+    stream that fails before the first frame raises.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
-    session = LiveSession(
-        config,
-        CatTracker(CatDetector(config)),
-        CropEmbedder(config.embedding_model, config.embedding_image_size, config.torch_device),
+    detector = CatDetector(config)
+    embedder = CropEmbedder(
+        config.embedding_model, config.embedding_image_size, config.torch_device
     )
-    with LatestFrameReader(stream_url) as reader:
+    _warm_up(detector, embedder)
+    session = LiveSession(config, CatTracker(detector), embedder)
+    with SampledFrameReader(stream_url, config.target_fps) as reader:
         video = VideoInfo(LIVE_VIDEO_LABEL, config.target_fps, reader.width, reader.height)
-        with VideoFileWriter(
-            output_dir / "annotated", config.target_fps, reader.width, reader.height
-        ) as writer:
+        video_size = annotated_video_size(reader.width, reader.height)
+        with (
+            VideoFileWriter(output_dir / "annotated", config.target_fps, *video_size) as video_file,
+            BackgroundVideoWriter(video_file) as writer,
+        ):
 
             def on_frame(result: LiveFrameResult) -> bool:
-                writer.write(result.annotated)
+                annotated = result.annotated
+                if (annotated.shape[1], annotated.shape[0]) != video_size:
+                    annotated = cast(
+                        ImageArray,
+                        cv2.resize(annotated, video_size, interpolation=cv2.INTER_AREA),
+                    )
+                writer.write(annotated)
                 if result.frame_number % LOG_EVERY_FRAMES == 0:
                     LOGGER.info(
                         "visible now %d, unique cats %d", result.visible_count, result.unique_count
@@ -289,12 +338,13 @@ def run_live_session(
             try:
                 run_live_loop(
                     session.process,
-                    lambda: reader.read_latest(FRAME_TIMEOUT_S),
+                    lambda: reader.read_next(FRAME_TIMEOUT_S),
                     on_frame,
                     config.max_seconds,
                 )
             except KeyboardInterrupt:
                 LOGGER.info("stopped by Ctrl+C, writing the summary")
-            annotated_path = writer.path
+            annotated_path = video_file.path
+            _log_sampling(reader.sampled, reader.dropped, config.target_fps)
     result, thumbnails = session.summary(video)
     return RunOutput(result=result, thumbnails=thumbnails, annotated_video=annotated_path)

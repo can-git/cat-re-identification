@@ -85,7 +85,7 @@ class CropEmbedder:
 
 def mean_embedding(rows: FloatArray) -> FloatArray:
     """Average several normalised embeddings and re-normalise the result."""
-    mean = rows.mean(axis=0)
+    mean: FloatArray = rows.mean(axis=0)
     norm = float(np.linalg.norm(mean))
     if norm == 0.0:
         return mean.astype(np.float32)

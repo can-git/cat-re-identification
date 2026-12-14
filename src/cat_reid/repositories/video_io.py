@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import queue
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from types import TracebackType
-from typing import Self, cast
+from typing import Protocol, Self, cast
 
 import cv2
 
@@ -18,6 +20,8 @@ FALLBACK_FPS = 30.0
 # mp4v is the fallback for OpenCV builds without a VP8 encoder.
 # See docs/design-decisions.md, DR-0004.
 WRITER_CODECS: tuple[tuple[str, str], ...] = (("VP80", ".webm"), ("mp4v", ".mp4"))
+# Enough to absorb a short encoder stall without holding many frames in memory.
+WRITE_QUEUE_LENGTH = 8
 
 
 def _open_capture(path: Path) -> cv2.VideoCapture:
@@ -104,6 +108,11 @@ class VideoFileWriter:
         if self._writer is not None:
             self._writer.write(frame)
 
+    def close(self) -> None:
+        if self._writer is not None:
+            self._writer.release()
+            self._writer = None
+
     def __enter__(self) -> Self:
         return self
 
@@ -113,6 +122,58 @@ class VideoFileWriter:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        if self._writer is not None:
-            self._writer.release()
-            self._writer = None
+        self.close()
+
+
+class FrameWriter(Protocol):
+    def write(self, frame: ImageArray) -> None: ...
+
+
+class BackgroundVideoWriter:
+    """Encodes frames on a worker thread so encoding overlaps detection.
+
+    VP8 encoding of one 1080p frame took about 0.45 s on the GPU test laptop,
+    twice the detection time. OpenCV releases the GIL while it encodes, so a
+    thread runs it in parallel. The queue is bounded: when the encoder falls
+    behind, ``write`` blocks instead of dropping frames.
+    See docs/design-decisions.md, DR-0009.
+    """
+
+    def __init__(self, writer: FrameWriter, max_pending: int = WRITE_QUEUE_LENGTH) -> None:
+        self._writer = writer
+        self._queue: queue.Queue[ImageArray | None] = queue.Queue(maxsize=max_pending)
+        self._error: Exception | None = None
+        self._thread = threading.Thread(target=self._run, name="video-writer", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        # Keeps draining after an error, so a blocked ``write`` never hangs.
+        while (frame := self._queue.get()) is not None:
+            if self._error is not None:
+                continue
+            try:
+                self._writer.write(frame)
+            except cv2.error as error:
+                self._error = error
+
+    def write(self, frame: ImageArray) -> None:
+        if self._error is not None:
+            raise VideoWriteError(f"encoding the annotated video failed: {self._error}")
+        self._queue.put(frame)
+
+    def close(self) -> None:
+        """Wait until every queued frame is encoded."""
+        if self._thread.is_alive():
+            self._queue.put(None)
+            self._thread.join()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()

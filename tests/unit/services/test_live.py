@@ -5,7 +5,12 @@ import pytest
 
 from cat_reid.models.errors import StreamError
 from cat_reid.models.types import ImageArray
-from cat_reid.services.live import FrameSource, LiveFrameResult, run_live_loop
+from cat_reid.services.live import (
+    FrameSource,
+    LiveFrameResult,
+    annotated_video_size,
+    run_live_loop,
+)
 
 FRAME: ImageArray = np.zeros((4, 4, 3), dtype=np.uint8)
 
@@ -54,3 +59,9 @@ def test_loop_stops_after_max_seconds() -> None:
     processed = run_live_loop(_process, _frames_then_drop(10), lambda _: True, max_seconds=4.0)
 
     assert processed == 5
+
+
+def test_annotated_video_is_capped_at_720p() -> None:
+    assert annotated_video_size(1920, 1080) == (1280, 720)
+    assert annotated_video_size(1280, 720) == (1280, 720)
+    assert annotated_video_size(640, 360) == (640, 360)

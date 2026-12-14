@@ -16,12 +16,12 @@ Read this before trusting any number from the demo.
 
 | Area | State |
 |---|---|
-| Live stream | Connects and processes. Tested on CPU only, where it handles about one frame every 6 to 7 s. |
+| Live stream | Connects and processes. On an RTX 4060 Laptop GPU it keeps up with `--target-fps 3` and drops about 3 percent of samples at 4. On CPU it handles about one frame every 6 to 7 s. See DR-0009. |
 | Detection | `yolo11m.pt` on 4 by 3 tiles plus one full-frame pass. Found 16 of about 17 visible cats in one test frame. See DR-0007. |
 | Re-identification accuracy | Measured only on a synthetic video of four clearly different cats. Pairwise F1 was 1.000 there. Not measured on the shelter camera. |
 | Merge threshold | `min_merge_similarity = 0.65`, tuned on that synthetic video only. See DR-0003. |
 | Embedding model | DINOv2 ViT-S/14 used as is, without training on cats. See DR-0001. |
-| GPU | Supported through PyTorch CUDA. Not yet run on a GPU. |
+| GPU | Tested on Windows 11 with an RTX 4060 Laptop GPU, PyTorch 2.11 and CUDA 12.8 wheels. |
 
 Similar-looking cats in the same room are the hard case. The shelter has several black cats and several tabbies. Expect the unique-cat count to be too high when one cat is split into two identities, and too low when two lookalikes merge.
 
@@ -64,12 +64,13 @@ The first run downloads `yolo11m.pt` from GitHub and the DINOv2 weights from Hug
 cat-reid live
 ```
 
-A window shows the camera with one labelled box per cat. The bottom line shows `visible now`, `unique cats so far` and the elapsed time. Press `q` in the window or Ctrl+C in the terminal to stop. The report is written on stop to `out/live/report.html`.
+A window shows the camera with one labelled box per cat. The bottom line shows `visible now`, `unique cats so far` and the elapsed time. Press `q` in the window or Ctrl+C in the terminal to stop. The report is written to `out/live/report.html` on stop, and also when the stream drops mid-session.
 
 Useful options:
 
 ```powershell
 cat-reid live --max-seconds 600
+cat-reid live --target-fps 3
 cat-reid live --no-window --max-seconds 3600 --out out/live-1h
 cat-reid live --detector yolo11x.pt --tiles 5x4
 ```
@@ -134,7 +135,7 @@ Every key lives in `src/cat_reid/models/config.py`. An invalid value raises `Con
 | `min_identity_seconds` | none | 5.0 | 0 or more |
 | `recluster_every_frames` | none | 5 | 1 or more |
 
-`target_fps` sets the sampling rate for video files and the frame rate of the annotated live video. Live mode always processes the newest frame as fast as the hardware allows.
+`target_fps` sets the sampling rate for video files and for the live stream, in stream time. The annotated live video plays at that rate and is capped at 720p. When processing is slower than `target_fps`, live mode drops the oldest samples and logs how many at the end. Lower `--target-fps` if that warning appears.
 
 A lower `--threshold` merges more tracklets and risks joining two cats. A higher one splits one cat into several identities. The `Nearest other cat` column in the report shows how close each decision was.
 

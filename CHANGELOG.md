@@ -4,6 +4,14 @@
 **Last reviewed:** 2026-12-14
 **Owner:** Can Yılmaz
 
+## Unreleased
+
+- Live mode samples the stream at `target_fps` in stream time instead of taking only the newest frame. The GPU no longer idles between HLS segments. See DR-0009.
+- Detection sends all tiles of a frame to YOLO in one batched call.
+- The annotated live video is encoded on a background thread and capped at 720p. It now plays at real speed when processing keeps up.
+- A live stream that drops mid-session now ends the session normally and the report is still written.
+- The end of a live session logs how many samples were dropped because processing was too slow.
+
 ## 0.2.0 - 2026-12-14
 
 - `cat-reid live` processes a YouTube live stream and shows the visible and unique cat counts in a window.
