@@ -1,0 +1,178 @@
+# Design decisions
+
+**Status:** Active
+**Last reviewed:** 2026-12-14
+**Owner:** Can Yılmaz
+
+Newest first. Numbers are never reused.
+
+## DR-0008: Live mode processes the newest frame and re-clusters periodically
+
+**Date:** 2026-12-14
+**Status:** Accepted
+**Related code:** `repositories/stream_reader.py`, `services/live.py`, `stable_relabel`
+
+### Context
+Detection takes longer than one broadcast frame, even on a GPU with tiling. Reading frames in order would build a growing backlog. Identities must also appear on screen while the stream runs, not only at the end.
+
+### Decision
+A background thread decodes the stream and keeps only the newest frame. The processing loop always takes that frame and drops the rest. New crops are embedded as they arrive, one in every three detections of a tracklet. Every `recluster_every_frames` frames all tracklets are clustered again with the offline algorithm of DR-0003. `stable_relabel` then maps the new clusters onto the ids already on screen. A cat counts as unique only after `min_identity_seconds`.
+
+### Alternatives
+Online gallery matching that assigns each new tracklet once and never revisits it. It is cheaper but cannot repair an early wrong merge or split.
+
+### Consequences
+The processing rate depends on the hardware, so the gap between processed frames varies. ByteTrack copes with gaps of a few seconds because most cats move slowly. Clustering cost grows with the number of tracklets, which grows with session length. Sessions of several hours are untested.
+
+## DR-0007: Tiled detection with a larger model, counting dogs as cats
+
+**Date:** 2026-12-14
+**Status:** Accepted
+**Related code:** `services/detection.py`, `tile_windows`, `merge_boxes`, `DETECTED_CLASS_IDS`
+
+### Context
+The shelter camera is a fixed wide shot of one room. Most cats are 30 to 80 px tall in a 1280 by 720 frame. The owner asked for detection accuracy first and will run on a GPU.
+
+One test frame with about 17 visible cats, counted by eye, gave these results on CPU:
+
+| Setup | Cats found | Time per frame |
+|---|---|---|
+| yolo11n, full frame at 640 px | 0 | 0.07 s |
+| yolo11m, full frame at 1280 px | 6 | 1.4 s |
+| yolo11s, 4 by 3 tiles | 10 | 2.0 s |
+| yolo11m, 4 by 3 tiles, cat and dog | 16 | 5.9 s |
+
+### Decision
+Run `yolo11m.pt` on 4 by 3 tiles with 20 percent overlap, plus one full-frame pass at 1280 px for cats close to the camera. Accept COCO classes cat and dog, and label both as cat. Merge duplicates when IoU exceeds 0.5 or when intersection over the smaller box exceeds 0.7.
+
+### Alternatives
+An open-vocabulary detector such as YOLO-World or Grounding DINO. Fine-tuning YOLO on labelled frames from this camera, which would likely be the most accurate option but needs labelling work.
+
+### Consequences
+Detection costs 13 model passes per frame. A plush toy or a cat picture can be detected as a cat. The test frame showed none, but long sessions may. Cats inside boxes or behind furniture remain invisible to any detector.
+
+## DR-0006: Cats are the re-identification subject
+
+**Date:** 2026-12-14
+**Status:** Accepted
+**Related code:** `services/detection.py`, `COCO_CAT_CLASS_ID`
+
+### Context
+The owner linked the Friends of Felines Rescue Center live camera. It shows one room with 15 or more cats and occasionally a staff member.
+
+### Decision
+Detect and re-identify cats only. People are ignored.
+
+### Alternatives
+Person re-identification with a person-specific model such as OSNet. It does not answer the owner's question of how many cats are in the room.
+
+### Consequences
+Switching subject means changing the detected classes and revisiting DR-0001, because the embedding choice depends on the subject.
+
+## DR-0005: Synthetic interleaved video as ground truth
+
+**Date:** 2026-12-14
+**Status:** Accepted
+**Related code:** `services/test_video.py`, `services/evaluation.py`
+
+### Context
+The shelter video has no identity labels. YouTube also refused the download from the development network. A correctness check needs a video where the right answer is known.
+
+### Decision
+Build a test video by interleaving clips of four different cats as A, B, C, D, A, B, C. The `make-test-video` command writes a `.truth.json` timeline next to the video. The pipeline scores tracklets with pairwise precision, recall and F1.
+
+### Alternatives
+Hand-labelling the real video. This gives a realistic score but needs the video and several hours of labelling.
+
+### Consequences
+The test is easy. Each cat returns with the same background, which inflates same-cat similarity. A good score here proves the plumbing, not real-world accuracy.
+
+## DR-0004: VP8 WebM output with mp4v fallback
+
+**Date:** 2026-12-14
+**Status:** Accepted
+**Related code:** `repositories/video_io.py`, `WRITER_CODECS`
+
+### Context
+The HTML report embeds the annotated video. Browsers do not play the mp4v codec. The `opencv-python` wheel has no H.264 encoder without a separately installed OpenH264 library.
+
+### Decision
+Write VP8 in WebM first, which every current browser plays. Fall back to mp4v when the VP8 writer cannot open.
+
+### Alternatives
+Re-encode with an external ffmpeg binary. This gives H.264 and smaller files but adds a system dependency.
+
+### Consequences
+OpenCV prints a harmless `tag 'VP80' is not supported` line. Files are large, about 27 MB for 40 s at 720p and 6 fps. With the fallback, the report shows a note instead of a player.
+
+## DR-0003: Constrained average-linkage clustering with a fixed threshold
+
+**Date:** 2026-12-14
+**Status:** Accepted
+**Related code:** `services/identity.py`, `cluster_embeddings`, `PipelineConfig.min_merge_similarity`
+
+### Context
+The number of cats in the video is unknown. Two cats visible in the same frame are certainly different, and that fact is free information.
+
+### Decision
+Merge tracklets greedily by average cosine similarity until no pair reaches `min_merge_similarity`. A pair that shares a frame is never merged, and the constraint carries over to the merged cluster. The default threshold is 0.65.
+
+Measured on the synthetic video with DINOv2 CLS features at 224 px:
+
+| Statistic | Value |
+|---|---|
+| Lowest same-cat similarity | 0.786 |
+| Highest different-cat similarity | 0.557 |
+
+The threshold sits inside that gap, closer to the different-cat side.
+
+### Alternatives
+DBSCAN or HDBSCAN cannot express the cannot-link constraint. K-means needs the number of cats in advance.
+
+### Consequences
+The threshold is tuned on one easy video. Real footage with similar cats will likely need a different value. The report column `Nearest other cat` exists to make that tuning visible.
+
+## DR-0002: Tracklets end at shot boundaries
+
+**Date:** 2026-12-14
+**Status:** Accepted
+**Related code:** `services/shot_detection.py`, `services/tracklets.py`, `tracklet_key`
+
+### Context
+ByteTrack links boxes by position and motion. Across a hard cut it can hand a track id from one cat to a different cat in the same screen area. That error would poison the tracklet embedding.
+
+### Decision
+Detect hard cuts from the HSV histogram correlation of consecutive sampled frames. A correlation below `shot_cut_threshold` starts a new shot. The tracklet key combines shot index and ByteTrack id, so no tracklet crosses a cut.
+
+### Alternatives
+Trust ByteTrack across cuts. Use a learned shot detector such as TransNetV2, which is more accurate but adds a model.
+
+### Consequences
+A fast pan or a lighting change can register as a false cut. That only splits a tracklet, and clustering usually rejoins it.
+
+## DR-0001: DINOv2 CLS embeddings without fine-tuning
+
+**Date:** 2026-12-14
+**Status:** Accepted
+**Related code:** `services/embedding.py`, `CropEmbedder`
+
+### Context
+Standard re-id models such as OSNet are trained on people. No pretrained cat re-id model with a clear licence was found. The demo runs on CPU and has no labelled cat data for training.
+
+### Decision
+Use `vit_small_patch14_dinov2.lvd142m` from timm at 224 px. The CLS token of each crop is L2-normalised, and a tracklet takes the normalised mean of its crops.
+
+Separation between the lowest same-cat and the highest different-cat similarity on the synthetic video:
+
+| Variant | Gap |
+|---|---|
+| CLS token, 224 px | 0.229 |
+| CLS token, 336 px | 0.266 |
+| Mean patch token, 224 px | 0.134 |
+| CLS and mean patch concatenated, 224 px | 0.183 |
+
+### Alternatives
+CLS at 336 px separates slightly better but costs about 2.25 times the compute. CLIP image features were not measured.
+
+### Consequences
+Crops include background, and DINOv2 encodes it. Same-place reappearances therefore look more similar than they should. Masking the background with a segmentation model is the next step if real footage shows this problem.

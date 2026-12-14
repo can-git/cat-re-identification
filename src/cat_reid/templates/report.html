@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cat re-identification report</title>
+<style>
+$tokens
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--canvas); color: var(--ink); font-family: var(--font); font-size: 14px; line-height: 1.45; }
+.page { max-width: 1440px; margin: 0 auto; padding: var(--space-5); }
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-4); flex-wrap: wrap; }
+.topbar h1 { font-size: 18px; margin: 0; font-weight: 600; }
+.badge { display: inline-flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-3); border-radius: 999px; border: 1px solid; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.badge[data-status="warning"] { color: var(--warning-fg); background: var(--warning-soft); border-color: var(--warning-line); }
+.badge[data-status="success"] { color: var(--success-fg); background: var(--success-soft); border-color: var(--success-line); }
+.badge[data-status="danger"]  { color: var(--danger-fg);  background: var(--danger-soft);  border-color: var(--danger-line); }
+.badge[data-status="neutral"] { color: var(--neutral-fg); background: var(--neutral-soft); border-color: var(--neutral-line); }
+.primary { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-primary); padding: var(--space-5); display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-3); flex-wrap: wrap; }
+.primary .state { font-size: 30px; font-weight: 700; margin: 0; }
+.primary .sub { color: var(--ink-2); margin-top: var(--space-1); }
+.button { display: inline-flex; align-items: center; height: 44px; padding: 0 var(--space-5); border-radius: var(--radius-control); background: var(--brand); color: var(--ink-inverse); font-weight: 600; text-decoration: none; }
+.button:hover { background: var(--brand-hover); }
+.button:active { background: var(--brand-press); }
+.button:focus-visible, a:focus-visible { outline: 3px solid var(--brand-line); outline-offset: 2px; }
+.grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: var(--space-3); }
+.col-input { grid-column: span 4; display: flex; flex-direction: column; gap: var(--space-3); }
+.col-output { grid-column: span 8; display: flex; flex-direction: column; gap: var(--space-3); }
+@media (max-width: 1279px) { .col-input, .col-output { grid-column: span 12; } }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: var(--space-4); min-width: 0; }
+.card h2 { font-size: 16px; margin: 0 0 var(--space-3); font-weight: 600; }
+.note { color: var(--ink-2); margin: 0 0 var(--space-3); }
+dl.kv { display: grid; grid-template-columns: auto 1fr; gap: var(--space-1) var(--space-3); margin: 0; }
+dl.kv dt { color: var(--ink-2); white-space: nowrap; }
+dl.kv dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+video { width: 100%; border-radius: var(--radius-control); background: var(--surface-sunken); }
+.identity { border-top: 1px solid var(--border); padding: var(--space-3) 0; }
+.identity:first-of-type { border-top: 0; padding-top: 0; }
+.identity-head { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-2); flex-wrap: wrap; }
+.chip { display: inline-flex; align-items: center; gap: var(--space-2); font-weight: 700; font-size: 16px; white-space: nowrap; }
+.chip i { width: 14px; height: 14px; border-radius: 999px; display: inline-block; background: var(--id-colour); }
+.meta { color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.thumbs { display: flex; gap: var(--space-2); overflow-x: auto; padding-bottom: var(--space-1); }
+figure { margin: 0; flex: 0 0 auto; width: 132px; }
+figure img { width: 132px; height: 132px; object-fit: cover; border-radius: var(--radius-control); border: 3px solid var(--id-colour); display: block; }
+figcaption { font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; margin-top: var(--space-1); }
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); white-space: nowrap; }
+th { color: var(--ink-2); font-weight: 600; background: var(--surface-sunken); }
+td.num, th.num { text-align: right; }
+.empty { color: var(--ink-2); padding: var(--space-4); background: var(--surface-sunken); border-radius: var(--radius-control); }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="topbar">
+    <h1>Cat re-identification report</h1>
+    $input_badge
+  </div>
+
+  <section class="primary" aria-label="Result">
+    <div>
+      <p class="state">$headline</p>
+      <div class="sub">$subline</div>
+    </div>
+    <a class="button" href="#video">$primary_action</a>
+  </section>
+
+  <div class="grid">
+    <div class="col-input">
+      <section class="card">
+        <h2>Input</h2>
+        <dl class="kv">$input_rows</dl>
+      </section>
+      <section class="card">
+        <h2>Settings</h2>
+        <dl class="kv">$config_rows</dl>
+      </section>
+      $evaluation_card
+    </div>
+
+    <div class="col-output">
+      <section class="card" id="video">
+        <h2>Annotated video</h2>
+        $video_block
+      </section>
+      <section class="card">
+        <h2>Identities</h2>
+        <p class="note">Each row is one cat. Each thumbnail is one appearance, labelled with its time range.</p>
+        $identity_blocks
+      </section>
+      <section class="card">
+        <h2>Tracklets</h2>
+        <p class="note">Nearest other cat is the highest similarity to any tracklet of a different identity. Values close to the merge threshold are the uncertain ones.</p>
+        $tracklet_table
+      </section>
+    </div>
+  </div>
+</div>
+</body>
+</html>

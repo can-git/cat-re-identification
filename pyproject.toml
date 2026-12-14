@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cat-reid"
+version = "0.2.0"
+description = "Cat re-identification demo: YOLO detection, ByteTrack, DINOv2 embeddings, constrained clustering"
+requires-python = ">=3.11"
+dependencies = [
+    "ultralytics>=8.4",
+    "timm>=1.0",
+    "torch>=2.2",
+    "opencv-python>=4.9",
+    "numpy>=1.26",
+    "lap>=0.5",
+    "yt-dlp>=2025.1.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "mypy>=1.10", "ruff>=0.5", "black>=24", "isort>=5"]
+
+[project.scripts]
+cat-reid = "cat_reid.api.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"cat_reid.templates" = ["*.html", "*.css"]
+
+[tool.black]
+line-length = 100
+
+[tool.isort]
+profile = "black"
+line_length = 100
+
+[tool.ruff]
+line-length = 100
+
+[tool.mypy]
+strict = true
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

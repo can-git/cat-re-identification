@@ -1,0 +1,29 @@
+/* The only place hex values are declared. See docs/ui-design.md. */
+:root {
+  --canvas: #F4F7FB;
+  --surface: #FFFFFF;
+  --surface-sunken: #EDF2F8;
+  --border: #DCE4EF;
+  --border-strong: #BCC8DA;
+  --ink: #0F2440;
+  --ink-2: #44587A;
+  --ink-3: #7C8CA6;
+  --ink-inverse: #FFFFFF;
+  --brand: #0B6076;
+  --brand-hover: #094D5F;
+  --brand-press: #073B49;
+  --brand-soft: #E0EEF3;
+  --brand-line: #9CC8D6;
+
+  --neutral-fg: #55688A;  --neutral-accent: #8092AC;  --neutral-soft: #EEF2F7;  --neutral-line: #D5DDE8;
+  --active-fg: #1A5FB4;   --active-accent: #2B7DE0;   --active-soft: #E4EEFB;   --active-line: #A9C8ED;
+  --success-fg: #0C6E57;  --success-accent: #10876B;  --success-soft: #E2F3ED;  --success-line: #9BD4C2;
+  --warning-fg: #8A5A0B;  --warning-accent: #D08A1E;  --warning-soft: #FBF0DC;  --warning-line: #EACB92;
+  --danger-fg: #B03A32;   --danger-accent: #D6544A;   --danger-soft: #FBE8E6;   --danger-line: #EFAFA9;
+  --override-fg: #5843A0; --override-accent: #7A62CC; --override-soft: #EEEAFA; --override-line: #C3B6EC;
+
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px;
+  --space-5: 24px; --space-6: 32px; --space-7: 40px;
+  --radius-control: 6px; --radius-card: 10px; --radius-primary: 14px;
+  --font: "Segoe UI", Arial, sans-serif;
+}
