@@ -3,7 +3,12 @@ from __future__ import annotations
 import numpy as np
 
 from cat_reid.models.types import BoundingBox, Detection
-from cat_reid.services.tracklets import TrackletAccumulator, crop_box, tracklet_key
+from cat_reid.services.tracklets import (
+    TrackletAccumulator,
+    crop_box,
+    split_by_faces,
+    tracklet_key,
+)
 
 BOX = BoundingBox(10.0, 10.0, 50.0, 30.0)
 
@@ -44,3 +49,32 @@ def test_small_boxes_are_tracked_without_crops() -> None:
 
     assert len(accumulator.detections) == 1
     assert accumulator.best_crop() is None
+
+
+def _unit_face(*values: float) -> np.ndarray:
+    vector = np.array(values, dtype=np.float32)
+    return vector / np.linalg.norm(vector)
+
+
+def test_tracklet_is_split_where_the_face_changes() -> None:
+    accumulator = TrackletAccumulator(key="k", shot_index=0, max_crops=16)
+    for frame in range(0, 60, 6):
+        accumulator.add(_detection(frame), np.zeros((2, 2, 3), np.uint8))
+        face = _unit_face(1, 0) if frame < 30 else _unit_face(0, 1)
+        accumulator.add_face(frame, face)
+
+    parts = split_by_faces(accumulator)
+
+    assert [part.key for part in parts] == ["k-1", "k-2"]
+    assert [d.frame_index for d in parts[0].detections] == [0, 6, 12, 18, 24]
+    assert {d.tracklet_key for d in parts[1].detections} == {"k-2"}
+    assert parts[0].face_count == 5 and len(parts[1].crops) == 5
+
+
+def test_tracklet_with_one_face_is_not_split() -> None:
+    accumulator = TrackletAccumulator(key="k", shot_index=0, max_crops=16)
+    for frame in range(0, 60, 6):
+        accumulator.add(_detection(frame), None)
+        accumulator.add_face(frame, _unit_face(1, 0))
+
+    assert split_by_faces(accumulator) == [accumulator]

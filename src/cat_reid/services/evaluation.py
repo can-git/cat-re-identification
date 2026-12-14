@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from itertools import combinations
 
-from cat_reid.models.types import EvaluationResult, GroundTruthSegment, Tracklet
+from cat_reid.models.types import EvaluationResult, GroundTruth, GroundTruthSegment, Tracklet
 
 
 def label_for_tracklet(tracklet: Tracklet, segments: Sequence[GroundTruthSegment]) -> str | None:
@@ -18,6 +18,12 @@ def label_for_tracklet(tracklet: Tracklet, segments: Sequence[GroundTruthSegment
     return None
 
 
+def truth_label(tracklet: Tracklet, truth: GroundTruth) -> str | None:
+    """The hand-written label of the tracklet, else the timeline label, else None."""
+    label = truth.tracklet_labels.get(tracklet.key)
+    return label if label is not None else label_for_tracklet(tracklet, truth.segments)
+
+
 def _safe_ratio(numerator: int, denominator: int) -> float:
     if denominator == 0:
         return 0.0
@@ -27,7 +33,7 @@ def _safe_ratio(numerator: int, denominator: int) -> float:
 def evaluate(
     tracklets: Sequence[Tracklet],
     assignments: Mapping[str, int],
-    segments: Sequence[GroundTruthSegment],
+    truth: GroundTruth,
 ) -> EvaluationResult:
     """Pairwise precision and recall over every pair of labelled tracklets.
 
@@ -37,7 +43,7 @@ def evaluate(
     labelled = [
         (label, assignments[t.key])
         for t in tracklets
-        if (label := label_for_tracklet(t, segments)) is not None
+        if (label := truth_label(t, truth)) is not None
     ]
     true_positive = predicted_positive = actual_positive = 0
     for (true_a, pred_a), (true_b, pred_b) in combinations(labelled, 2):

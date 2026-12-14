@@ -4,8 +4,10 @@ import numpy as np
 
 from cat_reid.models.types import Tracklet
 from cat_reid.services.identity import (
+    MergeRule,
     build_identities,
     cluster_embeddings,
+    cluster_tracklets,
     co_occurrence_matrix,
     stable_relabel,
 )
@@ -109,3 +111,85 @@ def test_stable_relabel_gives_split_cluster_a_new_id() -> None:
     assert assignment["a"] == assignment["b"] == 1
     assert assignment["c"] == 2
     assert next_id == 3
+
+
+def _person(key: str, frame: int, body: np.ndarray, face: np.ndarray | None) -> Tracklet:
+    return Tracklet(
+        key=key,
+        shot_index=0,
+        first_frame=frame,
+        last_frame=frame,
+        start_s=float(frame),
+        end_s=float(frame),
+        detection_count=1,
+        frame_indices=frozenset({frame}),
+        embedding=body,
+        face_embedding=face,
+        face_count=0 if face is None else 1,
+    )
+
+
+RULE = MergeRule(body_threshold=0.65, face_threshold=0.4, face_conflict_below=0.2, use_faces=True)
+
+
+def test_same_face_merges_a_close_up_and_a_wide_shot() -> None:
+    # The body embeddings differ, as for a close-up against a wide shot.
+    close_up = _person("a", 0, _unit(1, 0), _unit(1, 0.1))
+    wide = _person("b", 1, _unit(0, 1), _unit(1, 0.2))
+
+    labels = cluster_tracklets([close_up, wide], RULE)
+
+    assert labels[0] == labels[1]
+
+
+def test_different_faces_stay_apart_despite_similar_clothes() -> None:
+    first = _person("a", 0, _unit(1, 0), _unit(1, 0))
+    second = _person("b", 1, _unit(1, 0.01), _unit(0, 1))
+
+    assert cluster_tracklets([first, second], RULE) == [0, 1]
+
+
+def test_clearly_different_faces_block_a_merge_through_a_faceless_tracklet() -> None:
+    # c has no face and looks like both, but a and c merging first must not
+    # let b join, because a and b have clearly different faces.
+    a = _person("a", 0, _unit(1, 0), _unit(1, 0))
+    b = _person("b", 1, _unit(1, 0.02), _unit(0, 1))
+    c = _person("c", 2, _unit(1, 0.01), None)
+
+    labels = cluster_tracklets([a, b, c], RULE)
+
+    assert labels[0] != labels[1]
+
+
+def test_without_faces_the_body_decides() -> None:
+    first = _person("a", 0, _unit(1, 0), None)
+    second = _person("b", 1, _unit(1, 0.05), None)
+
+    assert cluster_tracklets([first, second], RULE) == [0, 0]
+
+
+def test_faces_are_ignored_when_the_rule_disables_them() -> None:
+    rule = MergeRule(0.65, 0.4, 0.2, use_faces=False)
+    first = _person("a", 0, _unit(1, 0), _unit(1, 0))
+    second = _person("b", 1, _unit(1, 0.01), _unit(0, 1))
+
+    assert cluster_tracklets([first, second], rule) == [0, 0]
+
+
+def test_matching_faces_override_a_shared_frame() -> None:
+    # A tight box and a wider box around the same person share frame 0.
+    tight = _person("a", 0, _unit(1, 0), _unit(1, 0))
+    wide = _person("b", 0, _unit(0, 1), _unit(1, 0.05))
+    rule = MergeRule(0.65, 0.4, 0.2, use_faces=True, face_same_above=0.6)
+
+    labels = cluster_tracklets([tight, wide], rule)
+
+    assert labels[0] == labels[1]
+
+
+def test_shared_frame_still_separates_faces_below_the_override() -> None:
+    first = _person("a", 0, _unit(1, 0), _unit(1, 0))
+    second = _person("b", 0, _unit(1, 0), _unit(1, 0.9))
+    rule = MergeRule(0.65, 0.4, 0.2, use_faces=True, face_same_above=0.9)
+
+    assert cluster_tracklets([first, second], rule) == [0, 1]

@@ -8,6 +8,7 @@ DR-0007.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import cast
 
@@ -20,14 +21,12 @@ from ultralytics.utils import YAML, IterableSimpleNamespace
 from ultralytics.utils.checks import check_yaml
 
 from cat_reid.models.config import PipelineConfig
-from cat_reid.models.errors import ModelLoadError
+from cat_reid.models.errors import ConfigError, ModelLoadError
 from cat_reid.models.types import BoundingBox, ImageArray, TrackedBox
 
-COCO_CAT_CLASS_ID = 15
-# COCO models label many small or curled-up cats as dogs. A shelter cat room
-# has no dogs, so both classes count as cats. See DR-0007.
-COCO_DOG_CLASS_ID = 16
-DETECTED_CLASS_IDS = [COCO_CAT_CLASS_ID, COCO_DOG_CLASS_ID]
+# ByteTrack needs a class column. Every detected class is one subject, so
+# all boxes share this placeholder class.
+TRACKED_CLASS_ID = 0
 FULL_FRAME_IMAGE_SIZE = 1280
 MERGE_IOU = 0.5
 # A cat cut by a tile edge yields a partial box inside the full one.
@@ -120,6 +119,16 @@ def _boxes_and_scores(result: Results) -> tuple[FloatMatrix, FloatMatrix]:
     return boxes.xyxy.astype(np.float32), boxes.conf.astype(np.float32)
 
 
+def resolve_class_ids(model_names: Mapping[int, str], requested: Sequence[str]) -> list[int]:
+    """Map class names to the detector's class ids. Unknown names raise ``ConfigError``."""
+    ids = {name: class_id for class_id, name in model_names.items()}
+    unknown = [name for name in requested if name not in ids]
+    if unknown:
+        available = ", ".join(sorted(ids))
+        raise ConfigError(f"unknown detector classes {unknown}. Available: {available}")
+    return [ids[name] for name in requested]
+
+
 class CatDetector:
     """Runs YOLO on every tile plus one optional full-frame pass for large cats."""
 
@@ -130,6 +139,7 @@ class CatDetector:
             raise ModelLoadError(
                 f"cannot load detector weights {config.detector_weights!r}: {error}"
             ) from error
+        self._class_ids = resolve_class_ids(self._model.names, config.detected_classes)
         self._config = config
         self._grid = TileGrid(config.tile_columns, config.tile_rows, config.tile_overlap)
 
@@ -146,7 +156,7 @@ class CatDetector:
                 images,
                 imgsz=image_size,
                 conf=self._config.detection_confidence,
-                classes=DETECTED_CLASS_IDS,
+                classes=self._class_ids,
                 device=self._config.torch_device,
                 verbose=False,
             )
@@ -160,8 +170,13 @@ class CatDetector:
         all_scores: list[FloatMatrix] = []
         all_truncated: list[NDArray[np.bool_]] = []
         tiles = tile_windows(width, height, self._grid)
+        if len(tiles) == 1 and self._config.full_frame_pass:
+            # A single tile is the whole frame at lower resolution. Running both
+            # passes gave two boxes of different size around one person, and
+            # ByteTrack then swapped ids between them.
+            tiles = []
         crops = [frame[y : y + tile_h, x : x + tile_w] for x, y, tile_w, tile_h in tiles]
-        predictions = self._predict(crops, self._config.detector_image_size)
+        predictions = self._predict(crops, self._config.detector_image_size) if crops else []
         for tile, (boxes, scores) in zip(tiles, predictions, strict=True):
             x, y = tile[0], tile[1]
             all_truncated.append(truncated_at_tile_edge(boxes, tile, (width, height)))
@@ -203,7 +218,7 @@ class CatTracker:
         if len(boxes) == 0:
             self._tracker.update(Boxes(np.zeros((0, 6), np.float32), frame.shape[:2]), frame)
             return []
-        classes = np.full((len(boxes), 1), COCO_CAT_CLASS_ID, np.float32)
+        classes = np.full((len(boxes), 1), TRACKED_CLASS_ID, np.float32)
         data = np.hstack([boxes, scores[:, None], classes])
         rows = self._tracker.update(Boxes(data, frame.shape[:2]), frame)
         return [

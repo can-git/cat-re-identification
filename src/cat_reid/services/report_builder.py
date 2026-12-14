@@ -12,6 +12,7 @@ from string import Template
 import numpy as np
 
 from cat_reid.models.config import PipelineConfig
+from cat_reid.models.subject import Subject
 from cat_reid.models.types import EvaluationResult, Identity, PipelineResult, Tracklet
 from cat_reid.repositories.artifact_store import ArtifactStore
 from cat_reid.repositories.templates import load_template
@@ -51,15 +52,15 @@ def _input_badge(result: PipelineResult) -> str:
     return '<span class="badge" data-status="neutral">Real footage. No ground truth.</span>'
 
 
-def _evaluation_card(evaluation: EvaluationResult | None) -> str:
+def _evaluation_card(evaluation: EvaluationResult | None, subject: Subject) -> str:
     if evaluation is None:
         return ""
     passed = evaluation.pairwise_f1 >= F1_SUCCESS_THRESHOLD
     status, text = ("success", "Matches ground truth") if passed else ("warning", "Partial match")
     rows = _kv_rows(
         [
-            ("True cats", str(evaluation.true_identity_count)),
-            ("Predicted cats", str(evaluation.predicted_identity_count)),
+            (f"True {subject.plural}", str(evaluation.true_identity_count)),
+            (f"Predicted {subject.plural}", str(evaluation.predicted_identity_count)),
             ("Pairwise precision", f"{evaluation.pairwise_precision:.3f}"),
             ("Pairwise recall", f"{evaluation.pairwise_recall:.3f}"),
             ("Pairwise F1", f"{evaluation.pairwise_f1:.3f}"),
@@ -86,7 +87,10 @@ def _video_block(video_name: str) -> str:
 
 
 def _identity_block(
-    identity: Identity, by_key: Mapping[str, Tracklet], crop_paths: Mapping[str, str]
+    identity: Identity,
+    by_key: Mapping[str, Tracklet],
+    crop_paths: Mapping[str, str],
+    subject: Subject,
 ) -> str:
     red, green, blue = identity_rgb(identity.identity_id)
     figures = "".join(
@@ -96,29 +100,34 @@ def _identity_block(
         if key in crop_paths
     )
     appearances = len(identity.tracklet_keys)
+    with_face = sum(1 for key in identity.tracklet_keys if by_key[key].face_count > 0)
+    face_note = f", {with_face} with a face" if with_face else ""
     return (
         f'<div class="identity" style="--id-colour: rgb({red}, {green}, {blue})">'
-        f'<div class="identity-head"><span class="chip"><i></i>{identity_label(identity.identity_id)}</span>'
-        f'<span class="meta">{appearances} appearance{"s" if appearances != 1 else ""}, '
+        f'<div class="identity-head"><span class="chip"><i></i>{identity_label(identity.identity_id, subject.title)}</span>'
+        f'<span class="meta">{appearances} appearance{"s" if appearances != 1 else ""}{face_note}, '
         f"{identity.total_seconds:.1f}s on screen</span></div>"
         f'<div class="thumbs">{figures}</div></div>'
     )
 
 
-def _tracklet_table(result: PipelineResult) -> str:
+def _tracklet_table(result: PipelineResult, subject: Subject) -> str:
     if not result.tracklets:
         return '<p class="empty">No tracklets were kept.</p>'
     nearest = nearest_other_similarity(result.tracklets, result.assignments)
     rows = "".join(
-        f"<tr><td>{escape(t.key)}</td><td>{identity_label(result.assignments[t.key])}</td>"
+        f"<tr><td>{escape(t.key)}</td><td>{identity_label(result.assignments[t.key], subject.title)}</td>"
         f'<td class="num">{t.shot_index + 1}</td><td class="num">{t.start_s:.1f}</td>'
         f'<td class="num">{t.end_s:.1f}</td><td class="num">{t.detection_count}</td>'
+        f'<td class="num">{t.face_count}</td>'
         f'<td class="num">{_format_similarity(nearest[t.key])}</td></tr>'
         for t in result.tracklets
     )
     head = (
         '<tr><th>Tracklet</th><th>Identity</th><th class="num">Shot</th><th class="num">Start s</th>'
-        '<th class="num">End s</th><th class="num">Detections</th><th class="num">Nearest other cat</th></tr>'
+        '<th class="num">End s</th><th class="num">Detections</th><th class="num">Faces</th>'
+        '<th class="num">'
+        f"Nearest other {escape(subject.singular)}</th></tr>"
     )
     return (
         f'<div class="table-wrap"><table><thead>{head}</thead><tbody>{rows}</tbody></table></div>'
@@ -129,20 +138,19 @@ def _format_similarity(value: float | None) -> str:
     return "none" if value is None else f"{value:.3f}"
 
 
-def _headline(result: PipelineResult) -> tuple[str, str, str]:
+def _headline(result: PipelineResult, subject: Subject) -> tuple[str, str, str]:
     count = len(result.identities)
     if count == 0:
         return (
-            "No cats detected",
+            f"No {subject.plural} detected",
             "Lower the detection confidence or check the input video.",
             "Review video",
         )
-    noun = "cat" if count == 1 else "cats"
     sub = (
         f"{len(result.tracklets)} appearances across {result.shot_count} shots, "
         f"{result.processed_frames} frames analysed"
     )
-    return f"{count} {noun} identified", sub, "Play annotated video"
+    return f"{subject.count(count)} identified", sub, "Play annotated video"
 
 
 def build_report_html(
@@ -154,11 +162,19 @@ def build_report_html(
     tokens: str,
 ) -> str:
     by_key = {t.key: t for t in result.tracklets}
-    headline, subline, action = _headline(result)
-    identities = "".join(_identity_block(i, by_key, crop_paths) for i in result.identities)
+    subject = config.subject
+    headline, subline, action = _headline(result, subject)
+    identities = "".join(
+        _identity_block(i, by_key, crop_paths, subject) for i in result.identities
+    )
+    empty_gallery = (
+        f'<p class="empty">No {escape(subject.plural)} were detected in this video.</p>'
+    )
     video = result.video
     return Template(template).substitute(
         tokens=tokens,
+        subject_title=escape(subject.title),
+        subject_singular=escape(subject.singular),
         input_badge=_input_badge(result),
         headline=escape(headline),
         subline=escape(subline),
@@ -173,10 +189,10 @@ def build_report_html(
             ]
         ),
         config_rows=_kv_rows([(k, str(v)) for k, v in asdict(config).items()]),
-        evaluation_card=_evaluation_card(result.evaluation),
+        evaluation_card=_evaluation_card(result.evaluation, subject),
         video_block=_video_block(video_name),
-        identity_blocks=identities or '<p class="empty">No cats were detected in this video.</p>',
-        tracklet_table=_tracklet_table(result),
+        identity_blocks=identities or empty_gallery,
+        tracklet_table=_tracklet_table(result, subject),
     )
 
 
@@ -198,6 +214,7 @@ def build_report_json(
                 "start_s": round(t.start_s, 3),
                 "end_s": round(t.end_s, 3),
                 "detection_count": t.detection_count,
+                "face_count": t.face_count,
                 "nearest_other_similarity": nearest[t.key],
                 "thumbnail": crop_paths.get(t.key),
             }

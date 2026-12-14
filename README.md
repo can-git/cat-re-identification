@@ -6,6 +6,8 @@
 
 The demo watches the Friends of Felines Rescue Center live camera at <https://www.youtube.com/watch?v=Wmk_-Y0_OVM> and answers two questions. How many cats are visible right now. How many different cats have been seen so far. Each cat gets one identity that survives hiding, occlusion and tracker id switches. Recorded video files work the same way.
 
+Other COCO classes can be tracked with `--classes`. For people, faces decide identity whenever they are visible. See [People and faces](#people-and-faces).
+
 The output is a preview window, an annotated video, an HTML gallery with one row per cat, and a JSON summary.
 
 Repository prose is English. Code identifiers, paths and commands stay as they are.
@@ -21,6 +23,7 @@ Read this before trusting any number from the demo.
 | Re-identification accuracy | Measured only on a synthetic video of four clearly different cats. Pairwise F1 was 1.000 there. Not measured on the shelter camera. |
 | Merge threshold | `min_merge_similarity = 0.65`, tuned on that synthetic video only. See DR-0003. |
 | Embedding model | DINOv2 ViT-S/14 used as is, without training on cats. See DR-0001. |
+| People | Faces by InsightFace ArcFace. On a 2-minute TV clip with hand labels, pairwise precision 0.97 and recall 0.75, against 0.60 and 0.29 with body appearance only. Back-of-head shots still rely on body appearance and cluster poorly. See DR-0011. |
 | GPU | Tested on Windows 11 with an RTX 4060 Laptop GPU, PyTorch 2.11 and CUDA 12.8 wheels. |
 
 Similar-looking cats in the same room are the hard case. The shelter has several black cats and several tabbies. Expect the unique-cat count to be too high when one cat is split into two identities, and too low when two lookalikes merge.
@@ -48,6 +51,17 @@ python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_
 ```
 
 The second command must print `True` and the GPU name. With `--device auto`, the default, both YOLO and DINOv2 then run on the GPU.
+
+For people, also install the face models. `onnxruntime-gpu` 1.32 needs CUDA 13, so torch must be the CUDA 13 build. The CPU package `onnxruntime`, which InsightFace pulls in, must be removed.
+
+```powershell
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
+pip install -e ".[dev,faces]"
+pip uninstall -y onnxruntime
+pip install --force-reinstall --no-deps onnxruntime-gpu
+```
+
+The first `person` run downloads the `buffalo_l` face models to `~/.insightface`. Its log must show `face models buffalo_l on CUDAExecutionProvider`.
 
 ### On a CPU-only machine
 
@@ -87,6 +101,20 @@ cat-reid run --video data/shelter.mp4
 
 Open `out/shelter/report.html` in a browser.
 
+## People and faces
+
+> **Licence:** The `buffalo_l` face models are for non-commercial research only. This project uses them for teaching and private tests. A commercial use needs other weights.
+
+With `person` among `--classes`, each tracklet also collects ArcFace face embeddings. A face does not change with shot size or background, so it ties a close-up and a medium shot of one person together. Where a tracklet's faces switch from one person to another, the tracker swapped people, and the tracklet is cut there. `--no-faces` turns all of this off.
+
+For a TV episode or film, cuts are frequent and people overlap. A full-frame pass and a higher sampling rate work best:
+
+```powershell
+cat-reid run --video data/episode.mp4 --classes person --tiles 1x1 --target-fps 12
+```
+
+The report shows how many appearances of each identity had a face. Identities without faces are matched on body appearance only and are the uncertain ones.
+
 ## Synthetic test video
 
 The four source clips are listed under [Test data](#test-data). Download them into `data/` with the names `groom.webm`, `bw.ogv`, `lap.webm` and `lizard.webm`, then run:
@@ -117,6 +145,7 @@ Every key lives in `src/cat_reid/models/config.py`. An invalid value raises `Con
 | Key | CLI flag | Default | Valid range |
 |---|---|---|---|
 | `detector_weights` | `--detector` | `yolo11m.pt` | Any Ultralytics COCO detection weights |
+| `detected_classes` | `--classes` | `cat,dog` | Class names of the detector, comma-separated. `teddy-bear` stands for `teddy bear`. The first names the subject in labels. |
 | `detection_confidence` | `--confidence` | 0.25 | Above 0 and below 1 |
 | `detector_image_size` | none | 640 | 32 or more. Applies to each tile. |
 | `tile_columns`, `tile_rows` | `--tiles` | `4x3` | 1 or more each |
@@ -134,6 +163,13 @@ Every key lives in `src/cat_reid/models/config.py`. An invalid value raises `Con
 | `min_merge_similarity` | `--threshold` | 0.65 | From -1 to 1 |
 | `min_identity_seconds` | none | 5.0 | 0 or more |
 | `recluster_every_frames` | none | 5 | 1 or more |
+| `use_faces` | `--no-faces` | true | Applies only when `person` is a detected class |
+| `face_model_pack` | none | `buffalo_l` | An InsightFace model pack |
+| `min_face_side_px` | none | 40 | 16 or more |
+| `min_face_score` | none | 0.6 | Above 0 and below 1 |
+| `face_match_similarity` | none | 0.40 | Above `face_conflict_similarity` |
+| `face_conflict_similarity` | none | 0.20 | From -1, below `face_match_similarity`. Faces less alike never merge. |
+| `face_same_person_similarity` | none | 0.60 | From `face_match_similarity` to 1. Faces this alike merge even when the tracklets share a frame. |
 
 `target_fps` sets the sampling rate for video files and for the live stream, in stream time. The annotated live video plays at that rate and is capped at 720p. When processing is slower than `target_fps`, live mode drops the oldest samples and logs how many at the end. Lower `--target-fps` if that warning appears.
 
@@ -143,7 +179,7 @@ An unknown `--detector` file raises `ModelLoadError`. A `--tiles` value that is 
 
 ## Architecture
 
-YOLO detects cats on overlapping tiles, and duplicate boxes from neighbouring tiles are merged. ByteTrack links the boxes from frame to frame into tracklets. DINOv2 embeds crops of each tracklet, and each tracklet keeps the mean embedding. Constrained clustering merges tracklets into identities and never merges two tracklets that share a frame. In live mode the clustering reruns every few frames and the ids on screen are carried over between runs.
+YOLO detects cats on overlapping tiles, and duplicate boxes from neighbouring tiles are merged. ByteTrack links the boxes from frame to frame into tracklets. DINOv2 embeds crops of each tracklet, and each tracklet keeps the mean embedding. Constrained clustering merges tracklets into identities and never merges two tracklets that share a frame. For people, ArcFace face embeddings replace the body similarity where both tracklets show a face, as described in DR-0011. In live mode the clustering reruns every few frames and the ids on screen are carried over between runs.
 
 ```mermaid
 flowchart LR
@@ -177,7 +213,7 @@ ruff check src tests
 mypy src tests
 ```
 
-Unit tests cover tiling, box merging, clustering, constraint inheritance, stable relabelling, evaluation metrics, crop thinning and input parsing. They do not load YOLO or DINOv2. The synthetic run above is the end-to-end check.
+Unit tests cover tiling, box merging, clustering, constraint inheritance, face rules, face-to-box assignment, tracklet splitting, stable relabelling, evaluation metrics, stream sampling, background video writing, crop thinning and input parsing. They do not load YOLO, DINOv2 or the face models. The synthetic run above is the end-to-end check.
 
 ## Output files
 

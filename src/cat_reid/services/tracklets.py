@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from bisect import bisect_right
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from cat_reid.models.types import BoundingBox, Detection, ImageArray
+from cat_reid.models.types import BoundingBox, Detection, FloatArray, ImageArray
+from cat_reid.services.faces import FaceSample, face_split_frames, keep_face
 
 CROP_MARGIN_RATIO = 0.05
 
@@ -41,15 +43,24 @@ class TrackletAccumulator:
     max_crops: int
     detections: list[Detection] = field(default_factory=list)
     crops: list[ImageArray] = field(default_factory=list)
+    crop_frames: list[int] = field(default_factory=list)
+    faces: list[FaceSample] = field(default_factory=list)
+    face_count: int = 0
     _crop_stride: int = 1
+
+    def add_face(self, frame_index: int, embedding: FloatArray) -> None:
+        keep_face(self.faces, frame_index, embedding)
+        self.face_count += 1
 
     def add(self, detection: Detection, crop: ImageArray | None) -> None:
         self.detections.append(detection)
         if crop is None or len(self.detections) % self._crop_stride != 0:
             return
         self.crops.append(crop)
+        self.crop_frames.append(detection.frame_index)
         if len(self.crops) > self.max_crops:
             self.crops = self.crops[::2]
+            self.crop_frames = self.crop_frames[::2]
             self._crop_stride *= 2
 
     def best_crop(self) -> ImageArray | None:
@@ -57,3 +68,34 @@ class TrackletAccumulator:
         if not self.crops:
             return None
         return max(self.crops, key=lambda crop: crop.shape[0] * crop.shape[1])
+
+
+def split_by_faces(acc: TrackletAccumulator) -> list[TrackletAccumulator]:
+    """Cut a tracklet where its faces switch to another person.
+
+    Parts are keyed ``<key>-1``, ``<key>-2`` and so on. A tracklet with one
+    person, or without faces, comes back unchanged.
+    """
+    boundaries = face_split_frames(acc.faces)
+    if not boundaries:
+        return [acc]
+    parts = [
+        TrackletAccumulator(f"{acc.key}-{n + 1}", acc.shot_index, acc.max_crops)
+        for n in range(len(boundaries) + 1)
+    ]
+
+    def part_of(frame_index: int) -> TrackletAccumulator:
+        return parts[bisect_right(boundaries, frame_index)]
+
+    for detection in acc.detections:
+        part = part_of(detection.frame_index)
+        part.detections.append(replace(detection, tracklet_key=part.key))
+    for frame_index, crop in zip(acc.crop_frames, acc.crops, strict=True):
+        part = part_of(frame_index)
+        part.crops.append(crop)
+        part.crop_frames.append(frame_index)
+    for frame_index, embedding in acc.faces:
+        part = part_of(frame_index)
+        part.faces.append((frame_index, embedding))
+        part.face_count += 1
+    return [part for part in parts if part.detections]

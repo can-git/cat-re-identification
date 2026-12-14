@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -63,6 +64,18 @@ class Tracklet:
     detection_count: int
     frame_indices: frozenset[int]
     embedding: FloatArray = field(repr=False, compare=False)
+    # Mean L2-normalised face embedding, or None when no usable face was seen.
+    face_embedding: FloatArray | None = field(default=None, repr=False, compare=False)
+    face_count: int = 0
+
+
+@dataclass(frozen=True)
+class FaceObservation:
+    """One usable face in a frame, with its L2-normalised recognition embedding."""
+
+    box: BoundingBox
+    score: float
+    embedding: FloatArray = field(repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -77,6 +90,24 @@ class GroundTruthSegment:
     start_s: float
     end_s: float
     label: str
+
+
+@dataclass(frozen=True)
+class GroundTruth:
+    """The right answer for an evaluation run.
+
+    ``segments`` is the timeline that ``make-test-video`` writes, one subject
+    per segment. ``tracklet_labels`` maps tracklet keys to labels written by
+    hand, for real footage where several subjects share a frame. A label in
+    ``tracklet_labels`` wins over the timeline.
+    """
+
+    segments: tuple[GroundTruthSegment, ...] = ()
+    tracklet_labels: Mapping[str, str] = field(default_factory=dict)
+
+    @property
+    def is_synthetic(self) -> bool:
+        return bool(self.segments)
 
 
 @dataclass(frozen=True)

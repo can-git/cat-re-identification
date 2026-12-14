@@ -3,19 +3,52 @@
 Average-linkage agglomerative clustering on cosine similarity, with a
 cannot-link constraint: two tracklets visible in the same frame are two
 different cats and are never merged. See docs/design-decisions.md, DR-0003.
+
+For people, a face seen in both tracklets replaces the body similarity, and
+clearly different faces add a cannot-link. See DR-0011.
 """
 
 from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
 
+from cat_reid.models.config import PipelineConfig
 from cat_reid.models.types import FloatArray, Identity, Tracklet
 
 BoolMatrix = NDArray[np.bool_]
+ScoreMatrix = NDArray[np.float64]
+
+
+@dataclass(frozen=True)
+class MergeRule:
+    """Thresholds that turn similarities into merge scores.
+
+    A score is the similarity minus its threshold, so body and face pairs
+    share one scale where zero is the merge boundary.
+    """
+
+    body_threshold: float
+    face_threshold: float
+    face_conflict_below: float
+    use_faces: bool
+    # Faces this similar are one person even when both tracklets share a
+    # frame: one of them is a second, wider box around the same person.
+    face_same_above: float = 1.0
+
+    @classmethod
+    def from_config(cls, config: PipelineConfig) -> MergeRule:
+        return cls(
+            body_threshold=config.min_merge_similarity,
+            face_threshold=config.face_match_similarity,
+            face_conflict_below=config.face_conflict_similarity,
+            use_faces=config.faces_enabled,
+            face_same_above=config.face_same_person_similarity,
+        )
 
 
 def co_occurrence_matrix(tracklets: Sequence[Tracklet]) -> BoolMatrix:
@@ -37,16 +70,69 @@ def cluster_embeddings(
     Rows must be L2-normalised. Labels are renumbered 0..k-1 in order of the
     first row that belongs to each cluster.
     """
-    count = embeddings.shape[0]
+    if embeddings.shape[0] == 0:
+        return []
+    similarity = (embeddings @ embeddings.T).astype(np.float64)
+    return cluster_scores(similarity - min_similarity, conflicts)
+
+
+@dataclass(frozen=True)
+class PairEvidence:
+    """Merge scores, plus the pairs faces rule out and the pairs faces confirm."""
+
+    scores: ScoreMatrix
+    face_differs: BoolMatrix
+    face_same: BoolMatrix
+
+
+def pair_scores(tracklets: Sequence[Tracklet], rule: MergeRule) -> PairEvidence:
+    """Merge score for every tracklet pair, and what the faces say about it.
+
+    Where both tracklets have a face embedding the face decides, because it
+    does not change with shot size or background. Everywhere else the body
+    embedding decides.
+    """
+    body = np.stack([t.embedding for t in tracklets]).astype(np.float64)
+    scores = body @ body.T - rule.body_threshold
+    face_differs = np.zeros(scores.shape, dtype=bool)
+    face_same = np.zeros(scores.shape, dtype=bool)
+    known = [(i, t.face_embedding) for i, t in enumerate(tracklets) if t.face_embedding is not None]
+    if rule.use_faces and len(known) >= 2:
+        with_face = [i for i, _ in known]
+        faces = np.stack([face for _, face in known]).astype(np.float64)
+        face_similarity = faces @ faces.T
+        index = np.ix_(with_face, with_face)
+        scores[index] = face_similarity - rule.face_threshold
+        face_differs[index] = face_similarity < rule.face_conflict_below
+        face_same[index] = face_similarity >= rule.face_same_above
+    return PairEvidence(scores, face_differs, face_same)
+
+
+def cluster_tracklets(tracklets: Sequence[Tracklet], rule: MergeRule) -> list[int]:
+    """Cluster labels for ``tracklets`` under the body, face and co-occurrence rules.
+
+    Sharing a frame forbids a merge unless the faces clearly match. Clearly
+    different faces forbid it too.
+    """
+    if not tracklets:
+        return []
+    evidence = pair_scores(tracklets, rule)
+    shared_frame = co_occurrence_matrix(tracklets) & ~evidence.face_same
+    return cluster_scores(evidence.scores, shared_frame | evidence.face_differs)
+
+
+def cluster_scores(scores: ScoreMatrix, conflicts: BoolMatrix) -> list[int]:
+    """Merge the best pair of clusters while their average score is at least zero."""
+    count = scores.shape[0]
     if count == 0:
         return []
-    similarity_sums = (embeddings @ embeddings.T).astype(np.float64)
+    similarity_sums = scores.astype(np.float64, copy=True)
     blocked = conflicts.copy()
     sizes = np.ones(count, dtype=np.float64)
     active = np.ones(count, dtype=bool)
     owner = np.arange(count)
     while True:
-        pair = _best_pair(similarity_sums, sizes, blocked, active, min_similarity)
+        pair = _best_pair(similarity_sums, sizes, blocked, active)
         if pair is None:
             break
         keep, absorb = pair
@@ -65,14 +151,13 @@ def _best_pair(
     sizes: NDArray[np.float64],
     blocked: BoolMatrix,
     active: BoolMatrix,
-    min_similarity: float,
 ) -> tuple[int, int] | None:
     average = similarity_sums / np.outer(sizes, sizes)
     invalid = blocked | ~np.outer(active, active) | np.eye(len(sizes), dtype=bool)
     average[invalid] = -np.inf
     flat_index = int(np.argmax(average))
     row, column = divmod(flat_index, average.shape[1])
-    if average[row, column] < min_similarity:
+    if average[row, column] < 0.0:
         return None
     return min(row, column), max(row, column)
 

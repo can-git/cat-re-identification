@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cat re-identification report</title>
+<title>$subject_title re-identification report</title>
 <style>
 $tokens
 * { box-sizing: border-box; }
@@ -55,7 +55,7 @@ td.num, th.num { text-align: right; }
 <body>
 <div class="page">
   <div class="topbar">
-    <h1>Cat re-identification report</h1>
+    <h1>$subject_title re-identification report</h1>
     $input_badge
   </div>
 
@@ -87,12 +87,12 @@ td.num, th.num { text-align: right; }
       </section>
       <section class="card">
         <h2>Identities</h2>
-        <p class="note">Each row is one cat. Each thumbnail is one appearance, labelled with its time range.</p>
+        <p class="note">Each row is one $subject_singular. Each thumbnail is one appearance, labelled with its time range.</p>
         $identity_blocks
       </section>
       <section class="card">
         <h2>Tracklets</h2>
-        <p class="note">Nearest other cat is the highest similarity to any tracklet of a different identity. Values close to the merge threshold are the uncertain ones.</p>
+        <p class="note">Nearest other $subject_singular is the highest similarity to any tracklet of a different identity. Values close to the merge threshold are the uncertain ones.</p>
         $tracklet_table
       </section>
     </div>

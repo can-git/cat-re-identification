@@ -6,6 +6,60 @@
 
 Newest first. Numbers are never reused.
 
+## DR-0011: Faces identify people, and cut tracklets where the tracker swaps people
+
+**Date:** 2026-12-14
+**Status:** Accepted
+**Related code:** `services/faces.py`, `split_by_faces`, `services/identity.py`, `MergeRule`, `PipelineConfig.use_faces`
+
+### Context
+The owner wants people in a TV episode recognised directly in close-ups and medium shots, for teaching and private tests, with accuracy first. On a 2-minute clip with frequent cuts, DINOv2 body embeddings split one person by shot size and merged people in similar dark clothes.
+
+The clip was hand-labelled per tracklet, by appearance only. Old footage and new footage of the same people got separate labels, and pairs across the two eras were left out of the score.
+
+### Decision
+Detect faces with SCRFD and embed them with ArcFace, both from the InsightFace `buffalo_l` pack, on the GPU through onnxruntime. Faces are on by default whenever `person` is a detected class.
+
+1. A face belongs to a person box when it lies inside the box, in its upper part, and spans at least a fifth of the box width. A box with two such faces gets none. This rejects the far face inside the box of someone seen from behind.
+2. A tracklet keeps up to 32 faces. Faces that disagree with the medoid are dropped. Without a majority the tracklet has no face.
+3. Where a tracklet's faces form runs of different people in time, the tracklet is cut between the runs.
+4. Where both tracklets have a face, face similarity replaces body similarity. Faces below 0.20 never merge. Faces at 0.60 or above merge even when the tracklets share a frame, because one of them is a second box around the same person.
+
+Pairwise scores on the labelled clip, with `--tiles 1x1`:
+
+| Setup | Precision | Recall | F1 |
+|---|---|---|---|
+| Body only, 6 fps | 0.60 | 0.29 | 0.39 |
+| Faces, without cutting, 6 fps, first face-to-box rule | 0.88 | 0.48 | 0.62 |
+| Faces and cutting, 12 fps | 0.97 | 0.52 | 0.68 |
+| Faces, cutting and the shared-frame override at 0.60, 12 fps | 0.97 | 0.75 | 0.84 |
+
+Cutting lowered the share of tracklets that held two people's faces from 21 percent to 3 percent.
+
+### Alternatives
+OpenCV YuNet and SFace ship with `opencv-python` under Apache 2.0, but recognise less accurately. A person re-id model such as OSNet would help people seen from behind, but not across shot sizes.
+
+### Consequences
+The `buffalo_l` weights are for non-commercial research only. Face embeddings are biometric data, so they are never written to the report. `onnxruntime-gpu` and torch must share a CUDA major version, see docs/troubleshooting.md. Live mode collects faces but does not cut tracklets yet. People seen only from behind still rely on body appearance. The thresholds were checked on one clip only, and an override at 0.50 scored 0.88 there, which was not adopted to avoid fitting that clip.
+
+## DR-0010: Detected classes are configurable
+
+**Date:** 2026-12-14
+**Status:** Accepted
+**Related code:** `PipelineConfig.detected_classes`, `resolve_class_ids`, `models/subject.py`
+
+### Context
+The owner wanted to try the pipeline on other subjects, first people in a TV clip. The detector classes were fixed to COCO cat and dog.
+
+### Decision
+`--classes` takes detector class names. They are resolved against the loaded model, and an unknown name raises `ConfigError` listing the valid ones. All selected classes form one subject, named after the first class in labels, the overlay and the report. The default stays `cat,dog`, per DR-0007.
+
+### Alternatives
+A separate pipeline per subject. Most of the pipeline does not depend on the subject, so one switch is enough.
+
+### Consequences
+The embedding choice of DR-0001 still applies to every subject. People additionally get faces, see DR-0011.
+
 ## DR-0009: Live mode samples at target_fps into a bounded queue
 
 **Date:** 2026-12-14
@@ -64,7 +118,7 @@ The processing rate depends on the hardware, so the gap between processed frames
 
 **Date:** 2026-12-14
 **Status:** Accepted
-**Related code:** `services/detection.py`, `tile_windows`, `merge_boxes`, `DETECTED_CLASS_IDS`
+**Related code:** `services/detection.py`, `tile_windows`, `merge_boxes`, `DEFAULT_DETECTED_CLASSES`
 
 ### Context
 The shelter camera is a fixed wide shot of one room. Most cats are 30 to 80 px tall in a 1280 by 720 frame. The owner asked for detection accuracy first and will run on a GPU.
@@ -90,8 +144,8 @@ Detection costs 13 model passes per frame. A plush toy or a cat picture can be d
 ## DR-0006: Cats are the re-identification subject
 
 **Date:** 2026-12-14
-**Status:** Accepted
-**Related code:** `services/detection.py`, `COCO_CAT_CLASS_ID`
+**Status:** Accepted, extended by DR-0010
+**Related code:** `services/detection.py`, `PipelineConfig.detected_classes`
 
 ### Context
 The owner linked the Friends of Felines Rescue Center live camera. It shows one room with 15 or more cats and occasionally a staff member.

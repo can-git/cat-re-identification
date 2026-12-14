@@ -37,6 +37,7 @@ def draw_detections(
     detections: Sequence[Detection],
     assignments: Mapping[str, int],
     hud_text: str,
+    subject_title: str,
 ) -> ImageArray:
     """Return a copy of ``frame`` with one labelled box per assigned detection."""
     canvas = frame.copy()
@@ -48,7 +49,7 @@ def draw_detections(
         box = detection.box
         top_left = (int(box.x1), int(box.y1))
         cv2.rectangle(canvas, top_left, (int(box.x2), int(box.y2)), bgr, BOX_THICKNESS)
-        _draw_label(canvas, identity_label(identity_id), int(box.x1), int(box.y1), bgr)
+        _draw_label(canvas, identity_label(identity_id, subject_title), int(box.x1), int(box.y1), bgr)
     hud_origin = (HUD_MARGIN, canvas.shape[0] - HUD_MARGIN)
     shadow = (hud_origin[0] + HUD_SHADOW_OFFSET, hud_origin[1] + HUD_SHADOW_OFFSET)
     cv2.putText(canvas, hud_text, shadow, FONT, FONT_SCALE, HUD_SHADOW_BGR, FONT_THICKNESS)

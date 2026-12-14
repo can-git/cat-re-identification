@@ -35,6 +35,11 @@ WAIT_KEY_MS = 1
 def _add_model_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--out", type=Path, help="output directory")
     parser.add_argument("--detector", default=DEFAULTS.detector_weights)
+    parser.add_argument(
+        "--classes",
+        default=",".join(DEFAULTS.detected_classes),
+        help="comma-separated detector class names, for example person or cat,dog",
+    )
     parser.add_argument("--confidence", type=float, default=DEFAULTS.detection_confidence)
     parser.add_argument("--tiles", default=f"{DEFAULTS.tile_columns}x{DEFAULTS.tile_rows}")
     parser.add_argument("--device", choices=DEVICE_CHOICES, default=DEFAULTS.device)
@@ -42,17 +47,22 @@ def _add_model_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-seconds", type=float, default=DEFAULTS.max_seconds)
     parser.add_argument("--threshold", type=float, default=DEFAULTS.min_merge_similarity)
     parser.add_argument("--min-detections", type=int, default=DEFAULTS.min_tracklet_detections)
+    parser.add_argument(
+        "--no-faces",
+        action="store_true",
+        help="do not use face recognition, even when person is among --classes",
+    )
 
 
 def _add_run_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    run = subparsers.add_parser("run", help="re-identify cats in a video file")
+    run = subparsers.add_parser("run", help="re-identify cats, or --classes, in a video file")
     run.add_argument("--video", type=Path, required=True)
     run.add_argument("--truth", type=Path, help="ground truth JSON for evaluation")
     _add_model_options(run)
 
 
 def _add_live_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    live = subparsers.add_parser("live", help="re-identify cats on a YouTube live stream")
+    live = subparsers.add_parser("live", help="re-identify cats, or --classes, on a live stream")
     live.add_argument("--url", default=DEFAULT_LIVE_URL)
     live.add_argument("--max-height", type=int, default=DEFAULT_MAX_HEIGHT)
     live.add_argument("--no-window", action="store_true", help="do not open a preview window")
@@ -68,10 +78,17 @@ def _parse_tiles(text: str) -> tuple[int, int]:
         raise ConfigError(f"--tiles must look like 4x3, got {text!r}") from error
 
 
+def parse_classes(text: str) -> tuple[str, ...]:
+    """``"Teddy-Bear, cat"`` gives ``("teddy bear", "cat")``, as COCO spells them."""
+    names = (part.strip().lower().replace("-", " ").replace("_", " ") for part in text.split(","))
+    return tuple(name for name in names if name)
+
+
 def _config_from_args(args: argparse.Namespace) -> PipelineConfig:
     columns, rows = _parse_tiles(args.tiles)
     return PipelineConfig(
         detector_weights=args.detector,
+        detected_classes=parse_classes(args.classes),
         detection_confidence=args.confidence,
         tile_columns=columns,
         tile_rows=rows,
@@ -80,6 +97,7 @@ def _config_from_args(args: argparse.Namespace) -> PipelineConfig:
         max_seconds=args.max_seconds,
         min_merge_similarity=args.threshold,
         min_tracklet_detections=args.min_detections,
+        use_faces=not args.no_faces,
     )
 
 

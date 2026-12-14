@@ -9,7 +9,7 @@ from pathlib import Path
 import cv2
 
 from cat_reid.models.errors import GroundTruthError
-from cat_reid.models.types import GroundTruthSegment, ImageArray
+from cat_reid.models.types import GroundTruth, GroundTruthSegment, ImageArray
 
 JPEG_QUALITY = 90
 
@@ -39,16 +39,21 @@ def write_ground_truth(path: Path, segments: Sequence[GroundTruthSegment]) -> No
     path.write_text(json.dumps({"segments": payload}, indent=2), encoding="utf-8")
 
 
-def read_ground_truth(path: Path) -> tuple[GroundTruthSegment, ...]:
+def read_ground_truth(path: Path) -> GroundTruth:
+    """Read ``{"segments": [...]}``, ``{"tracklets": {key: label}}`` or both."""
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        return tuple(
+        segments = tuple(
             GroundTruthSegment(
                 start_s=float(item["start_s"]),
                 end_s=float(item["end_s"]),
                 label=str(item["label"]),
             )
-            for item in raw["segments"]
+            for item in raw.get("segments", [])
         )
+        labels = {str(key): str(label) for key, label in raw.get("tracklets", {}).items()}
+        if not segments and not labels:
+            raise KeyError("segments or tracklets")
+        return GroundTruth(segments, labels)
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise GroundTruthError(f"cannot read ground truth file {path}: {error}") from error

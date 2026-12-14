@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
+from cat_reid.models.errors import ConfigError
 from cat_reid.services.detection import (
     TileGrid,
     merge_boxes,
+    resolve_class_ids,
     tile_windows,
     truncated_at_tile_edge,
 )
@@ -64,3 +67,15 @@ def test_separate_cats_are_kept() -> None:
     scores = np.array([0.5, 0.7, 0.9], np.float32)
 
     assert merge_boxes(boxes, scores, np.zeros(3, dtype=bool)) == [2, 1]
+
+
+def test_class_names_resolve_to_model_ids() -> None:
+    names = {0: "person", 15: "cat", 16: "dog", 77: "teddy bear"}
+
+    assert resolve_class_ids(names, ["cat", "dog"]) == [15, 16]
+    assert resolve_class_ids(names, ["teddy bear"]) == [77]
+
+
+def test_unknown_class_name_raises_config_error() -> None:
+    with pytest.raises(ConfigError, match="kitten"):
+        resolve_class_ids({15: "cat"}, ["kitten"])

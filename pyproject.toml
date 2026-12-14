@@ -19,6 +19,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "mypy>=1.10", "ruff>=0.5", "black>=24", "isort>=5"]
+# Face recognition for people. The buffalo_l weights are for non-commercial
+# research only. On a GPU install the onnxruntime-gpu build that matches the
+# CUDA version of torch. See docs/design-decisions.md, DR-0011.
+faces = ["insightface>=2.1", "onnxruntime-gpu>=1.32"]
 
 [project.scripts]
 cat-reid = "cat_reid.api.cli:main"

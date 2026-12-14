@@ -29,6 +29,6 @@ def identity_bgr(identity_id: int) -> tuple[int, int, int]:
     return blue, green, red
 
 
-def identity_label(identity_id: int) -> str:
-    """Human-facing ids start at 1."""
-    return f"Cat {identity_id + 1}"
+def identity_label(identity_id: int, subject_title: str) -> str:
+    """Human-facing ids start at 1, such as ``Cat 1``."""
+    return f"{subject_title} {identity_id + 1}"

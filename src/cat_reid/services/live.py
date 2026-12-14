@@ -33,10 +33,11 @@ from cat_reid.repositories.stream_reader import SampledFrameReader
 from cat_reid.repositories.video_io import BackgroundVideoWriter, VideoFileWriter
 from cat_reid.services.detection import CatDetector, CatTracker
 from cat_reid.services.embedding import CropEmbedder
+from cat_reid.services.faces import FaceRecognizer, FaceSample, consensus_face, keep_face
 from cat_reid.services.identity import (
+    MergeRule,
     build_identities,
-    cluster_embeddings,
-    co_occurrence_matrix,
+    cluster_tracklets,
     stable_relabel,
 )
 from cat_reid.services.pipeline import RunOutput
@@ -70,6 +71,8 @@ class LiveTrack:
     detection_count: int = 0
     embedding_sum: FloatArray | None = None
     best_crop: ImageArray | None = None
+    faces: list[FaceSample] = field(default_factory=list)
+    face_count: int = 0
 
     def mean_embedding(self) -> FloatArray | None:
         if self.embedding_sum is None:
@@ -93,6 +96,8 @@ class LiveTrack:
             detection_count=self.detection_count,
             frame_indices=frozenset(self.frame_indices),
             embedding=embedding,
+            face_embedding=consensus_face(self.faces),
+            face_count=self.face_count,
         )
 
 
@@ -105,10 +110,17 @@ class LiveFrameResult:
 
 
 class LiveSession:
-    def __init__(self, config: PipelineConfig, tracker: CatTracker, embedder: CropEmbedder) -> None:
+    def __init__(
+        self,
+        config: PipelineConfig,
+        tracker: CatTracker,
+        embedder: CropEmbedder,
+        faces: FaceRecognizer | None = None,
+    ) -> None:
         self._config = config
         self._tracker = tracker
         self._embedder = embedder
+        self._faces = faces
         self._tracks: dict[str, LiveTrack] = {}
         self._identity_of: dict[str, int] = {}
         self._next_identity = 0
@@ -122,10 +134,12 @@ class LiveSession:
         frame_number = self._frame_index
         self._frame_index += 1
         unique = len(self.confirmed_identities())
+        subject = self._config.subject
         hud = (
-            f"visible now: {len(detections)}   unique cats so far: {unique}   t={timestamp_s:.0f}s"
+            f"visible now: {len(detections)}   unique {subject.plural} so far: {unique}"
+            f"   t={timestamp_s:.0f}s"
         )
-        annotated = draw_detections(frame, detections, self._identity_of, hud)
+        annotated = draw_detections(frame, detections, self._identity_of, hud, subject.title)
         return LiveFrameResult(frame_number, annotated, len(detections), unique)
 
     def _record(
@@ -133,7 +147,8 @@ class LiveSession:
     ) -> list[Detection]:
         detections: list[Detection] = []
         pending: list[tuple[LiveTrack, ImageArray]] = []
-        for item in tracked:
+        face_of = self._faces.embeddings_for(frame, tracked) if self._faces is not None else {}
+        for box_index, item in enumerate(tracked):
             key = tracklet_key(LIVE_SHOT_INDEX, item.local_track_id)
             track = self._tracks.setdefault(
                 key, LiveTrack(key, timestamp_s, timestamp_s, self._frame_index, self._frame_index)
@@ -142,6 +157,9 @@ class LiveSession:
             track.last_frame = self._frame_index
             track.frame_indices.add(self._frame_index)
             track.detection_count += 1
+            if box_index in face_of:
+                keep_face(track.faces, self._frame_index, face_of[box_index])
+                track.face_count += 1
             detections.append(
                 Detection(
                     self._frame_index, timestamp_s, LIVE_SHOT_INDEX, key, item.box, item.confidence
@@ -176,11 +194,7 @@ class LiveSession:
         tracklets = self.eligible_tracklets()
         if not tracklets:
             return
-        labels = cluster_embeddings(
-            np.stack([t.embedding for t in tracklets]),
-            co_occurrence_matrix(tracklets),
-            self._config.min_merge_similarity,
-        )
+        labels = cluster_tracklets(tracklets, MergeRule.from_config(self._config))
         clusters: dict[int, list[str]] = {}
         for tracklet, label in zip(tracklets, labels, strict=True):
             clusters.setdefault(label, []).append(tracklet.key)
@@ -241,7 +255,9 @@ def _log_sampling(sampled: int, dropped: int, target_fps: float) -> None:
     )
 
 
-def _warm_up(detector: CatDetector, embedder: CropEmbedder) -> None:
+def _warm_up(
+    detector: CatDetector, embedder: CropEmbedder, faces: FaceRecognizer | None
+) -> None:
     """Run both models once before the stream opens.
 
     The first CUDA call takes over a second. Spent inside the loop, it would
@@ -250,6 +266,8 @@ def _warm_up(detector: CatDetector, embedder: CropEmbedder) -> None:
     blank = np.zeros((WARM_UP_FRAME_SIDE, WARM_UP_FRAME_SIDE, 3), dtype=np.uint8)
     detector.detect(blank)
     embedder.embed([blank])
+    if faces is not None:
+        faces.find(blank)
 
 
 def annotated_video_size(width: int, height: int) -> tuple[int, int]:
@@ -311,8 +329,9 @@ def run_live_session(
     embedder = CropEmbedder(
         config.embedding_model, config.embedding_image_size, config.torch_device
     )
-    _warm_up(detector, embedder)
-    session = LiveSession(config, CatTracker(detector), embedder)
+    faces = FaceRecognizer(config) if config.faces_enabled else None
+    _warm_up(detector, embedder, faces)
+    session = LiveSession(config, CatTracker(detector), embedder, faces)
     with SampledFrameReader(stream_url, config.target_fps) as reader:
         video = VideoInfo(LIVE_VIDEO_LABEL, config.target_fps, reader.width, reader.height)
         video_size = annotated_video_size(reader.width, reader.height)
@@ -331,7 +350,10 @@ def run_live_session(
                 writer.write(annotated)
                 if result.frame_number % LOG_EVERY_FRAMES == 0:
                     LOGGER.info(
-                        "visible now %d, unique cats %d", result.visible_count, result.unique_count
+                        "visible now %d, unique %s %d",
+                        result.visible_count,
+                        config.subject.plural,
+                        result.unique_count,
                     )
                 return show(result) if show is not None else True
 

@@ -6,6 +6,12 @@
 
 ## Unreleased
 
+- `--classes` selects the detector classes, for example `--classes person`. Labels, the overlay and the report name the subject. The default stays `cat,dog`. See DR-0010.
+- People are identified by face where a face is visible, with InsightFace ArcFace. Tracklets are cut where their faces show a tracker id swap. `--no-faces` turns this off. See DR-0011.
+- `--truth` also reads hand labels per tracklet key, for real footage with several people in one frame.
+- With `--tiles 1x1` only the full-frame pass runs. Both passes together drew two boxes around one person.
+- The report table has a `Faces` column, and `report.json` a `face_count` per tracklet.
+
 - Live mode samples the stream at `target_fps` in stream time instead of taking only the newest frame. The GPU no longer idles between HLS segments. See DR-0009.
 - Detection sends all tiles of a frame to YOLO in one batched call.
 - The annotated live video is encoded on a background thread and capped at 720p. It now plays at real speed when processing keeps up.

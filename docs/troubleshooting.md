@@ -166,3 +166,44 @@ No action is needed.
 
 ### Verification
 The video plays inside `report.html`.
+
+## Face models run on the CPU
+
+### Symptom
+A `person` run logs `face models fell back to the CPU`, or `face models buffalo_l on CPUExecutionProvider`. onnxruntime may also print `Failed to load cudart64_13.dll`.
+
+### First check
+Which CUDA version each library was built for.
+
+```powershell
+.\.venv\Scripts\python.exe -c "import torch, onnxruntime; print(torch.version.cuda, onnxruntime.__version__, onnxruntime.get_available_providers())"
+```
+
+### Cause
+`onnxruntime-gpu` finds the CUDA libraries that the torch wheel ships. The two must be built for the same CUDA major version. `onnxruntime-gpu` 1.32 needs CUDA 13. The CPU package `onnxruntime`, which InsightFace pulls in, also hides the GPU build when both are installed.
+
+### Fix
+Install the torch build for the CUDA version of `onnxruntime-gpu`, and keep only the GPU build of onnxruntime.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install --force-reinstall --no-deps torch torchvision --index-url https://download.pytorch.org/whl/cu130
+.\.venv\Scripts\python.exe -m pip uninstall -y onnxruntime
+.\.venv\Scripts\python.exe -m pip install --force-reinstall --no-deps onnxruntime-gpu
+```
+
+### Verification
+The log of the next run shows `face models buffalo_l on CUDAExecutionProvider`.
+
+## Face recognition is not installed
+
+### Symptom
+`ModelLoadError: face recognition needs InsightFace` on a run with `--classes person`.
+
+### Cause
+Faces are on by default for people, and InsightFace is an optional dependency.
+
+### Fix
+Install it with `pip install -e ".[faces]"`, then apply the previous section on a GPU machine. Pass `--no-faces` to run on whole-body appearance only.
+
+### Verification
+The run logs `face models buffalo_l on ...`.
